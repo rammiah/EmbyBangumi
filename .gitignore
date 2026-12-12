@@ -1,0 +1,10 @@
+.env
+bin/
+obj/
+dist/
+*.db*
+.tools/
+
+.envrc
+.env.*
+!.env.example

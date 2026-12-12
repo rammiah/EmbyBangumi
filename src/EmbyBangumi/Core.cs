@@ -1,0 +1,182 @@
+global using Newtonsoft.Json.Linq;
+global using Newtonsoft.Json;
+global using System.Net.Http;
+global using System.Text;
+global using System.Collections.Concurrent;
+global using MediaBrowser.Model.Plugins;
+using Microsoft.Data.Sqlite;
+using System.Security.Cryptography;
+
+namespace EmbyBangumi;
+
+public class Settings : BasePluginConfiguration
+{
+    public string HTTP_PROXY_URL { get; set; }
+    public string TMDB_API_KEY { get; set; }
+    public string TMDB_LANGUAGE { get; set; } = "zh-CN";
+    public string TMDB_COUNTRIES { get; set; } = "JP,CN";
+    public string TVDB_API_KEY { get; set; }
+    public string TVDB_PIN { get; set; }
+    public string FANART_API_KEY { get; set; }
+    public string DASHSCOPE_API_KEY { get; set; }
+    public string DASHSCOPE_BASE_URL { get; set; }
+    public bool TRANSLATION_ENABLED { get; set; }
+    public string TRANSLATION_PROVIDER { get; set; } = "qwen-mt";
+    public string TRANSLATION_MODEL { get; set; } = "qwen-mt-flash";
+    public int TRANSLATION_MAX_CONCURRENCY { get; set; } = 2;
+    public bool TERMINOLOGY_ENABLED { get; set; }
+    public string TERMINOLOGY_MODEL { get; set; } = "qwen-plus";
+    public bool TERMINOLOGY_AUTO_APPLY { get; set; } = true;
+    public int TERMINOLOGY_MAX_CONCURRENCY { get; set; } = 1;
+    public string TERMINOLOGY_PROMPT { get; set; } = "提取角色、别名、地名、组织、技能、称号和物品，排除普通词语。优先沿用已有简中译名。";
+    public string IMAGE_LANGUAGES { get; set; } = "zh,ja,en";
+    public int CACHE_TTL_HOURS { get; set; } = 24;
+    public static Settings Dev(string path)
+    {
+        var cfg = new Settings();
+        var values = new Dictionary<string, string>();
+        foreach (var line in File.ReadLines(path))
+        {
+            var p = line.Split(new[] { '=' }, 2);
+            if (p.Length == 2 && !line.TrimStart().StartsWith("#")) values[p[0].Trim()] = p[1].Trim().Trim('"', '\'');
+        }
+        foreach (var prop in typeof(Settings).GetProperties())
+        {
+            values.TryGetValue(prop.Name, out var v);
+            v = Environment.GetEnvironmentVariable(prop.Name) ?? v;
+            if (!string.IsNullOrEmpty(v)) prop.SetValue(cfg, Convert.ChangeType(v, prop.PropertyType));
+        }
+        return cfg;
+    }
+}
+
+public class Store
+{
+    public const string Meta = "metadata_cache", Map = "episode_mappings", Terms = "translation_terms", Conflict = "term_conflicts", Records = "extraction_records", Translations = "translation_cache";
+    readonly string db;
+    readonly object gate = new();
+    public static string Hash(params object[] parts)
+    {
+        using var h = SHA256.Create();
+        return Convert.ToBase64String(h.ComputeHash(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(parts))));
+    }
+    static Store() => SQLitePCL.raw.SetProvider(new SQLitePCL.SQLite3Provider_sqlite3());
+    public Store(string path)
+    {
+        db = new SqliteConnectionStringBuilder { DataSource = path }.ToString();
+        foreach (var table in new[] { Meta, Map, Terms, Conflict, Records, Translations })
+            Run(table, "CREATE TABLE IF NOT EXISTS @t (k TEXT PRIMARY KEY,v TEXT,stamp INTEGER)");
+    }
+    string Run(string table, string sql, string k = "", string v = "", long cutoff = 0)
+    {
+        lock (gate)
+        {
+            using var con = new SqliteConnection(db);
+            con.Open();
+            using var cmd = con.CreateCommand();
+            cmd.CommandText = sql.Replace("@t", table);
+            cmd.Parameters.AddWithValue("$k", k);
+            cmd.Parameters.AddWithValue("$v", v);
+            cmd.Parameters.AddWithValue("$time", cutoff);
+            return cmd.ExecuteScalar() as string;
+        }
+    }
+    public string Get(string table, string key, int hours = 0) => Run(table, "SELECT v FROM @t WHERE k=$k AND stamp >= $time", key, "", hours > 0 ? DateTime.UtcNow.AddHours(-hours).Ticks : 0);
+    public void Put(string table, string key, string value) => Run(table, "INSERT OR REPLACE INTO @t VALUES($k,$v,$time)", key, value, DateTime.UtcNow.Ticks);
+    public void Clear(string table) => Run(table, "DELETE FROM @t");
+    public JArray List(string table, string id) => JArray.Parse(Get(table, id) ?? "[]");
+}
+
+public class EpisodeRow
+{
+    public int? BeforeSeason, BeforeEpisode, AfterSeason;
+    public int S, E, Season, Number, Absolute;
+    public string Id, Date, Title, TvId, Type;
+    public static EpisodeRow Read(JToken x, bool tv = false) => new()
+    {
+        BeforeSeason = (int?)x["airsBeforeSeason"],
+        BeforeEpisode = (int?)x["airsBeforeEpisode"],
+        AfterSeason = (int?)x["airsAfterSeason"],
+        S = (int)x[tv ? "seasonNumber" : "season_number"],
+        E = (int)x[tv ? "number" : "episode_number"],
+        Id = (string)x["id"],
+        Date = (string)x[tv ? "aired" : "air_date"],
+        Title = (string)x["name"],
+        Type = (string)x["episode_type"],
+        TvId = (string)x["tvdb_id"]
+    };
+}
+public static class Mapping
+{
+    public static (int? season, int? number) Placement(EpisodeRow row, List<EpisodeRow> rows)
+    {
+        if (row.Season != 0) return default;
+        if (row.BeforeSeason > 0) return (row.BeforeSeason, row.BeforeEpisode > 0 ? row.BeforeEpisode : 1);
+        if (row.AfterSeason > 0) return (row.AfterSeason, 10000 + row.Number);
+        if (!DateTime.TryParse(row.Date, out var date)) return default;
+        var regular = rows.Where(x => x.Season > 0 && DateTime.TryParse(x.Date, out _)).OrderBy(x => x.Date).ToList();
+        if (regular.Any(x => DateTime.Parse(x.Date) == date)) return default;
+        var next = regular.FirstOrDefault(x => DateTime.Parse(x.Date) > date);
+        if (next != null) return (next.Season, next.Number);
+        return regular.Count == 0 ? default : (regular.Last().Season, 10000 + row.Number);
+    }
+    public static List<EpisodeRow> Split(IEnumerable<EpisodeRow> source)
+    {
+        var result = new List<EpisodeRow>();
+        int s = 0;
+        foreach (var group in source.OrderBy(x => x.S).ThenBy(x => x.E).GroupBy(x => x.S))
+        {
+            int offset = 0;
+            bool start = true;
+            foreach (var row in group)
+            {
+                if (start && group.Key > 0) s++;
+                row.Season = group.Key == 0 ? 0 : s;
+                row.Number = row.E - offset;
+                result.Add(row);
+                start = row.Type == "finale" && group.Key > 0;
+                if (start) offset = row.E;
+            }
+        }
+        return result;
+    }
+    public static List<EpisodeRow> Match(List<EpisodeRow> tm, List<EpisodeRow> tv)
+    {
+        var output = new List<EpisodeRow>();
+        foreach (bool special in new[] { false, true })
+        {
+            EpisodeRow[] Order(List<EpisodeRow> rows) => rows.Where(x => (x.S == 0) == special && x.S >= 0 && x.E > 0).OrderBy(x => x.S).ThenBy(x => x.E).ToArray();
+            var a = Order(tm); var b = Order(tv);
+            var matches = new Dictionary<EpisodeRow, EpisodeRow>();
+            bool Compatible(EpisodeRow x, EpisodeRow y) => string.IsNullOrEmpty(x.TvId) || x.TvId == y.Id;
+            void Pair(Func<EpisodeRow, EpisodeRow, bool> check)
+            {
+                var left = a.Where(x => !matches.ContainsKey(x)).ToList();
+                var right = b.Except(matches.Values).ToList();
+                foreach (var x in left)
+                {
+                    var ys = right.Where(y => Compatible(x, y) && check(x, y)).ToList();
+                    if (ys.Count == 1 && left.Count(z => Compatible(z, ys[0]) && check(z, ys[0])) == 1) matches[x] = ys[0];
+                }
+            }
+            Pair((x, y) => x.TvId != null && x.TvId == y.Id);
+            Pair((x, y) => !string.IsNullOrWhiteSpace(x.Title) && x.Title == y.Title && x.Date == y.Date);
+            Pair((x, y) => !string.IsNullOrEmpty(x.Date) && x.Date == y.Date);
+            Pair((x, y) => !string.IsNullOrWhiteSpace(x.Title) && x.Title == y.Title);
+            if (!special && a.Length == b.Length && matches.Count > 0 && matches.ContainsKey(a[0]) && matches.ContainsKey(a[a.Length - 1]) &&
+                matches.All(p => Array.IndexOf(a, p.Key) == Array.IndexOf(b, p.Value)) &&
+                Enumerable.Range(0, a.Length).All(i => Compatible(a[i], b[i]) && (a[i].Date == null || b[i].Date == null || a[i].Date == b[i].Date)))
+                for (int i = 0; i < a.Length; i++) matches[a[i]] = b[i];
+            foreach (var pair in matches)
+            {
+                var y = pair.Value;
+                if (b.Count(z => z.S == y.S && z.E == y.E) != 1) continue;
+                var x = pair.Key;
+                x.Season = y.S; x.Number = y.E; x.TvId = y.Id;
+                x.BeforeSeason = y.BeforeSeason; x.BeforeEpisode = y.BeforeEpisode; x.AfterSeason = y.AfterSeason;
+                x.Date = y.Date ?? x.Date; output.Add(x);
+            }
+        }
+        return output.OrderBy(x => x.Season).ThenBy(x => x.Number).ToList();
+    }
+}

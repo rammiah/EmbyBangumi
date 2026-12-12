@@ -1,0 +1,19 @@
+<div data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox" data-controller="__plugin/EmbyBangumi.js">
+ <div data-role="content"><div class="content-primary" style="max-width:60em">
+  <h1>EmbyBangumi</h1>
+  <form id="ebForm"><div id="ebFields"></div>
+   <button is="emby-button" type="submit" class="raised button-submit block">保存设置</button>
+  </form>
+  <h2>连接与映射诊断</h2>
+  <p>先保存设置，再测试。模型测试会发送下方文本并可能产生费用。</p>
+  <input is="emby-input" id="ebSeries" label="TMDB 剧集 ID（0 为全局术语）" type="number" min="0" value="65942">
+  <select id="ebLang"><option value="ja">日语</option><option value="en">英语</option></select>
+  <input is="emby-input" id="ebText" label="测试原文" value="スバルはエミリアを救うため、死に戻りを繰り返す。">
+  <div id="ebActions"></div>
+  <pre style="white-space:pre-wrap;max-height:24em;overflow:auto" id="ebOutput"></pre>
+  <h2>术语管理</h2>
+  <p>读取后可编辑 JSON。将待确认项从 pending 移到 terms 并替换冲突项即可采用。手工修改优先。重新提取将在下一次需要翻译时执行。</p>
+  <textarea style="width:100%" rows="14" id="ebTerms"></textarea>
+  <div id="ebTools"></div>
+ </div></div>
+</div>

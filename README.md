@@ -1,0 +1,62 @@
+# EmbyBangumi
+
+面向 Emby Server 4.10.3.0 的剧集、季、单集和图片元数据插件。默认使用 TMDB，配置 TheTVDB 后按 Aired Order 映射。支持百炼双模型术语提取与翻译。
+
+## 安装
+
+1. 停止 Emby，将打包后的 `dist/EmbyBangumi.dll` 放进 Emby 数据目录的 `plugins/`，再启动服务器。只复制此 DLL，构建目录里的 DLL 未合并依赖。验证平台为 Linux x64，需要 .NET 8 宿主及可加载的系统 libsqlite3。
+2. 在管理后台的插件设置中填写 TMDB API Key。若需要代理，填写 Emby 进程可访问的 HTTP 代理地址。容器内 localhost 指向容器自身。
+3. 需要按 TheTVDB 分季时填入 TheTVDB v4 API Key，订阅方式的密钥还需 PIN。保存后测试连接，并用 TMDB ID 预览季集映射。
+4. 在电视节目媒体库中为剧集、季、单集及图片选择 EmbyBangumi，放到其他远程提供器之前。先用单部剧刷新核对结果。其他提供器可能在本插件返回空结果时补写数据，严格要求一致时停用它们。
+5. 配置由 Emby 保存。限制配置目录的读取权限，密钥输入遮罩不代表磁盘加密。缓存和术语保存在服务器数据路径的 EmbyBangumi.db。
+
+## 文件命名
+
+    动画/
+      租借女友 (2020)/
+        S01/[S01E37][LoliHouse] Kanojo, Okarishimasu - 37 [WebRip 1080p HEVC-10bit AAC SRTx2].mkv
+      Re：从零开始的异世界生活 (2016) [tmdbid=65942]/
+        S00/[S00E01] 特别篇.mkv
+        S02/[S02E01] 正片.mkv
+
+剧集优先用现有 TMDB ID 或文件夹中的 ID，再用根目录标题和年份搜索。文件可直接放在剧集目录，或放在 S01、Season 01、第一季等目录。文件名中的 SxxExx 优先于 Emby 传入的季集号。第一季越界时尝试按 TMDB 正片连续序号查找，保留文件中的本地编号。要在 Emby 显示第二季请使用 S02E01 等分季编号。插件不会重命名或迁移文件。
+
+- 未设置 TVDB_API_KEY 时保留 TMDB 原有季边界，在 finale 后拆分，mid_season 不拆。拆分季和没有原生海报的季会按实际季号查询 TheTVDB 和 fanart.tv，语言优先级由 IMAGE_LANGUAGES 设置。只填 FANART_API_KEY 即可在 finale 模式下查询 fanart.tv 季海报。未配置或没有匹配图片时回退剧集海报，无对应季简介时留空。
+- 已配置时以 TheTVDB official 顺序为准，优先匹配可用的单集 ID，结合日期、标题和序号。无法确定的集可能跳过。有效缓存耗尽且 TheTVDB 不可用时暂停季集刮削。更换数据源后清理映射缓存并刷新。
+- 特别篇按当前数据源的 S00 编号命名。优先使用 TheTVDB 给出的插入位置，否则按日期排在下一集之前或季末。同日或缺日期无法判断时不推算。实际展示和连续播放取决于 Emby 设置及客户端。
+- 中文图片按 zh 优先，TMDB 无法可靠区分简繁体。默认图片顺序 zh,ja,en，之后使用无语言标记图片。
+
+## 百炼
+
+在后台设置业务空间的 OpenAI 兼容 Base URL（包含 /compatible-mode/v1，不含 /chat/completions）和 API Key。翻译和提取共用此连接，需确保同一地域有两个模型的调用权限。先保存再测试。默认两个开关均关闭。
+
+- 启用翻译后仅补齐缺失字段，优先日语再英语。默认 qwen-mt-flash，通用聊天模型可改用 openai 协议。失败保留原文。
+- 启用术语提取后，首次需要翻译时向 qwen-plus 分批发送番剧名称、简介、角色、季集文本和相关术语，可能产生费用。按剧保存，后续只提取变化内容。避免在资料中包含私人内容。
+- 术语管理使用 TMDB ID，0 代表全局。读取后编辑 JSON，示例为 `{"terms":[{"source":"レム","target":"蕾姆","language":"ja","manual":true}],"pending":[]}`。保留其他已有条目。冲突项进入 pending，手工词条优先。保存后刷新相关单集。重新提取操作会重置全部提取记录，保留现有术语。
+- 连接测试使用已保存配置，模型测试会实际调用服务。
+
+## 构建和测试
+
+使用 .NET 10 或 11 SDK。默认构建使用 NuGet 的 4.10 SDK，正式打包可通过 EmbyDir 指向官方 4.10.3.0 程序集目录。
+
+```sh
+dotnet restore
+dotnet test tests -c Release
+dotnet tool install dotnet-ilrepack --version 2.0.48 --tool-path .tools
+ILREPACK="$PWD/.tools/ilrepack" EmbyDir=/opt/emby-server/system ./package.sh
+```
+
+开发时参照 .env.example 填写根目录 .env，同名环境变量优先。部署 DLL 无需 .env。以下命令依次运行进程内测试、映射预览、单集详情检查。后两条会使用真实服务，启用 AI 后详情检查可能调用模型。
+
+```sh
+dotnet run --project dev
+dotnet run --project dev -- 65942
+dotnet run --project dev -- 65942 --posters 2
+dotnet run --project dev -- 65942 '[S02E01] ReZero.mkv'
+```
+
+## 数据来源
+
+[TMDB](https://www.themoviedb.org/) · [TheTVDB](https://thetvdb.com/) · [阿里云百炼](https://help.aliyun.com/zh/model-studio/machine-translation/) · [参考插件](https://github.com/kookxiang/jellyfin-plugin-bangumi)
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.

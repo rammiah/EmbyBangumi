@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup>
+<TargetFramework>net8.0</TargetFramework>
+<Version>1.0.1</Version>
+<LangVersion>latest</LangVersion>
+<ImplicitUsings>enable</ImplicitUsings>
+<CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+</PropertyGroup>
+<ItemGroup>
+<PackageReference Condition="'$(EmbyDir)' == ''" Include="MediaBrowser.Server.Core" Version="4.10.0.24-beta2"/>
+<Reference Condition="'$(EmbyDir)' != ''" Include="$(EmbyDir)/MediaBrowser.Common.dll;$(EmbyDir)/MediaBrowser.Controller.dll;$(EmbyDir)/MediaBrowser.Model.dll" Private="false"/>
+
+<PackageReference Include="SQLitePCLRaw.provider.sqlite3" Version="2.1.11"/>
+<PackageReference Include="Newtonsoft.Json" Version="13.0.3"/>
+<PackageReference Include="Microsoft.Data.Sqlite.Core" Version="8.0.22"/>
+<EmbeddedResource Include="Web/*"/>
+</ItemGroup>
+</Project>

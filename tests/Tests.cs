@@ -1,0 +1,201 @@
+using EmbyBangumi;
+using Xunit;
+using Newtonsoft.Json.Linq;
+using System.Net;
+using System.Text;
+
+public class Tests
+{
+    static Store Temp() => new Store(Path.GetTempFileName());
+    [Theory]
+    [InlineData("/动画/租借女友 (2020)/S01/")]
+    [InlineData("/动画/租借女友 (2020)/Season 01/")]
+    [InlineData("/动画/租借女友 (2020)/")]
+    public void FileName(string dir)
+    {
+        var file = dir + "[S01E37][LoliHouse] Kanojo, Okarishimasu - 37 [WebRip 1080p HEVC-10bit AAC SRTx2].mkv";
+        Assert.Equal((1, 37), Naming.Parse(file, 8, 9));
+        Assert.Equal(("租借女友", 2020, null), Naming.SeriesFolder(file, true));
+        Assert.Equal((0, 2), Naming.Parse("[S00E02] anime - 90.mkv"));
+    }
+    static List<EpisodeRow> Rows() => Enumerable.Range(1, 85).Select(i => new EpisodeRow { S = 1, E = i, Type = i is 25 or 50 or 66 or 85 ? "finale" : i == 38 ? "mid_season" : "standard", Id = i.ToString(), TvId = i.ToString() }).ToList();
+    [Fact]
+    public void AbsoluteNumbering()
+    {
+        var rows = Mapping.Split(new[] {
+            new EpisodeRow { S=1,E=1,Absolute=1 },
+            new EpisodeRow { S=2,E=1,Absolute=2 }
+        });
+        Assert.Equal(2, Naming.Find(rows, 1, 2).S);
+        Assert.Null(Naming.Find(rows, 0, 2));
+        Assert.Null(Naming.Find(rows, 2, 2));
+    }
+    [Fact]
+    public void ReZero()
+    {
+        var rows = Mapping.Split(Rows());
+        Assert.Equal(new[] { 25, 25, 16, 19 }, rows.GroupBy(x => x.Season).Select(x => x.Count()));
+        Assert.Equal(26, Naming.Find(rows, 2, 1).E);
+        Assert.Equal(51, Naming.Find(rows, 3, 1).E);
+        Assert.Equal(67, Naming.Find(rows, 4, 1).E);
+        Assert.Equal(37, Naming.Find(rows, 1, 37).E);
+        var tv = rows.Select(x => new EpisodeRow { S = x.Season, E = x.Number, Id = x.Id }).ToList();
+        tv.RemoveAt(8);
+        var mapped = Mapping.Match(Rows(), tv);
+        Assert.Equal(84, mapped.Count);
+        Assert.Null(Naming.Find(mapped, 1, 9));
+        Assert.Equal(26, Naming.Find(mapped, 2, 1).E);
+    }
+    [Fact]
+    public void Specials()
+    {
+        var s = new EpisodeRow { S = 0, E = 4, Date = "2020-01-02" };
+        var all = Mapping.Split(new[] { s, new EpisodeRow { S = 1, E = 1, Type = "finale", Date = "2020-01-01" }, new EpisodeRow { S = 2, E = 1, Date = "2020-01-03" } });
+        Assert.Equal((2, 1), Mapping.Placement(s, all));
+        s.Date = "2020-01-03";
+        Assert.Equal((null as int?, null as int?), Mapping.Placement(s, all));
+        s.BeforeSeason = 1; s.BeforeEpisode = 3;
+        Assert.Equal((1, 3), Mapping.Placement(s, all));
+        Assert.Equal(0, s.Season);
+    }
+    class Fake(Func<HttpRequestMessage, Task<string>> f) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct) => new(HttpStatusCode.OK) { Content = new StringContent(await f(req), Encoding.UTF8, "application/json") };
+    }
+    static Settings Ai() => new() { DASHSCOPE_BASE_URL = "https://example.org/v1", DASHSCOPE_API_KEY = "key", TRANSLATION_ENABLED = true, TERMINOLOGY_ENABLED = true };
+    [Fact]
+    public async Task SharedModels()
+    {
+        int count = 0;
+        var db = Temp();
+        var handler = new Fake(async req =>
+        {
+            Assert.Equal("key", req.Headers.Authorization.Parameter);
+            var input = JObject.Parse(await req.Content.ReadAsStringAsync());
+            count++;
+            if ((string)input["model"] == "qwen-plus")
+                return JObject.FromObject(new { choices = new[] { new { message = new { content = "{\"terms\":[{\"source\":\"レム\",\"target\":\"蕾姆\",\"language\":\"ja\"}]}" } } } }).ToString();
+            Assert.Equal("qwen-mt-flash", (string)input["model"]);
+            Assert.Equal("蕾姆", (string)input["translation_options"]["terms"][0]["target"]);
+            Assert.Single(input["messages"]);
+            return "{choices:[{message:{content:'蕾姆'}}]}";
+        });
+        var api = new Client(Ai(), db, new HttpClient(handler));
+        await Task.WhenAll(Enumerable.Range(1, 5).Select(_ => api.Extract("1", new[] { "レム" }, default)));
+        for (int i = 0; i < 2; i++) Assert.Equal("蕾姆", await api.Translate("1", "レム", "ja", default));
+        Assert.Equal(2, count);
+        Assert.Empty(db.List(Store.Terms, "2"));
+        await api.Localize("1", new JObject { { "name", "标题" }, { "overview", "简介" } }, null, default);
+        Assert.Equal(2, count);
+    }
+    [Fact]
+    public async Task TvdbOutage()
+    {
+        var settings = new Settings { TMDB_API_KEY = "key", TVDB_API_KEY = "bad" };
+        var api = new Client(settings, Temp(), new HttpClient(new Fake(req => Task.FromResult(req.RequestUri.Host == "api4.thetvdb.com" ? "{}" : "{seasons:[],external_ids:{tvdb_id:12}}"))));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => api.Episodes("1", default));
+    }
+    [Fact]
+    public void Dev()
+    {
+        var path = Path.GetTempFileName(); File.WriteAllText(path, "TMDB_API_KEY=local\nCACHE_TTL_HOURS=8");
+        Assert.Equal(8, Settings.Dev(path).CACHE_TTL_HOURS);
+    }
+
+    [Fact]
+    public async Task Fallback()
+    {
+        var cfg = Ai(); cfg.TMDB_API_KEY = "key";
+        var client = new Client(cfg, Temp(), new HttpClient(new Fake(req =>
+        {
+            if (req.Method == HttpMethod.Post) throw new HttpRequestException();
+            return Task.FromResult(req.RequestUri.Query.Contains("ja-JP") ? "{name:'名前',overview:'説明'}" : "{seasons:[]}");
+        })));
+        var item = new JObject { { "name", "已有中文" } };
+        await client.Localize("1", item, null, default);
+        Assert.Equal("已有中文", (string)item["name"]);
+        Assert.Equal("説明", (string)item["overview"]);
+    }
+    [Fact]
+    public async Task PagedMapping()
+    {
+        int calls = 0;
+        var cfg = new Settings { TMDB_API_KEY = "key", TVDB_API_KEY = "key" };
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(req =>
+        {
+            calls++;
+            var url = req.RequestUri;
+            if (url.AbsolutePath.EndsWith("login")) return Task.FromResult("{data:{token:'test'}}");
+            if (url.Host.Contains("thetvdb"))
+            {
+                Assert.Equal("test", req.Headers.Authorization.Parameter);
+                return Task.FromResult(url.Query == "?page=0" ?
+                    "{links:{next:'page1'},data:{episodes:[{id:11,seasonNumber:1,number:1,aired:'2020-01-01'}]}}" :
+                    "{links:{next:null},data:{episodes:[{id:12,seasonNumber:2,number:1,aired:'2021-01-01'}]}}");
+            }
+            return Task.FromResult(url.AbsolutePath.Contains("/season/") ?
+                "{episodes:[{id:1,episode_number:1,season_number:1,air_date:'2020-01-01'},{id:2,episode_number:2,season_number:1,air_date:'2021-01-01'}]}" :
+                "{seasons:[{season_number:1}],external_ids:{tvdb_id:42}}");
+        })));
+        var rows = await api.Episodes("5", default);
+        Assert.Equal("12", Naming.Find(rows, 2, 1).TvId);
+        Assert.Equal(2, Naming.Find(await api.Episodes("5", default), 2, 1).E);
+        Assert.Equal(5, calls);
+    }
+    [Fact]
+    public async Task ManualWins()
+    {
+        var db = Temp();
+        db.Put(Store.Terms, "0", "[{language:'ja',source:'レム',target:'人工',manual:true}]");
+        var api = new Client(Ai(), db, new HttpClient(new Fake(async req =>
+        {
+            var input = JObject.Parse(await req.Content.ReadAsStringAsync());
+            if ((string)input["model"] == "qwen-plus")
+                return JObject.FromObject(new { choices = new[] { new { message = new { content = "{terms:[{source:'レム',target:'自动',language:'ja'}]}" } } } }).ToString();
+            Assert.Equal("人工", (string)input["translation_options"]["terms"][0]["target"]);
+            return "{choices:[{message:{content:'人工'}}]}";
+        })));
+        await api.Extract("2", new[] { "レム" }, default);
+        Assert.Single(db.List(Store.Conflict, "2"));
+        Assert.Equal("人工", await api.Translate("2", "レム", "ja", default));
+    }
+
+    [Theory]
+    [InlineData("　　和也解除了误会。\r\n　　就这样，某一天，\n　　“这么说来，和也”　", "和也解除了误会。就这样，某一天，“这么说来，和也”")]
+    [InlineData("\uFEFF　A new\n  episode<br />of Re:Zero&nbsp;", "A new episode of Re:Zero")]
+    [InlineData("　　第一段。　　第二段。", "第一段。第二段。")]
+    public void TextCleanup(string input, string expected) => Assert.Equal(expected, MetadataText.Clean(input));
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Posters(bool tvdb, bool fanart)
+    {
+        var cfg = new Settings { TMDB_API_KEY = "tm", TVDB_API_KEY = tvdb ? "tv" : "", FANART_API_KEY = fanart ? "fan" : "" };
+        var calls = new List<string>();
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(req =>
+        {
+            var url = req.RequestUri;
+            calls.Add(url.AbsolutePath);
+            return Task.FromResult(url.AbsolutePath switch
+            {
+                "/3/tv/65942" => "{external_ids:{tvdb_id:123}}",
+                "/v4/login" => "{data:{token:'token'}}",
+                "/v4/series/123/extended" => "{data:{seasons:[{number:2,type:{type:'dvd'},id:22},{number:2,type:{type:'official'},id:23}]}}",
+                "/v4/seasons/23/extended" => "{data:{artwork:[{width:600,height:900,language:'jpn',image:'https://artworks.thetvdb.com/banners/j.jpg'},{width:900,height:200,image:'https://artworks.thetvdb.com/banners/banner.jpg'}]}}",
+                "/v3/tv/123" when req.Headers.GetValues("api-key").Single()=="fan" => "{seasonposter:[{season:'1',lang:'zh',url:'https://assets.fanart.tv/wrong.jpg'},{season:'2',lang:'zh',url:'https://assets.fanart.tv/right.jpg'}]}",
+                _ => throw new InvalidOperationException()
+            });
+        })));
+        var posters = await api.SeasonPosters("65942", 2, default);
+        Assert.Equal((tvdb ? 1 : 0) + (fanart ? 1 : 0), posters.Count);
+        if (fanart) Assert.Equal("https://assets.fanart.tv/right.jpg", posters[0].Url);
+        if (tvdb) Assert.Equal("ja", posters.Last().Language);
+        if (!tvdb) Assert.DoesNotContain("/v4/login", calls);
+        int count = calls.Count;
+        await api.SeasonPosters("65942", 2, default);
+        Assert.Equal(count, calls.Count);
+    }
+}
