@@ -21,7 +21,7 @@ public static class Naming
     {
         var parts = (path ?? "").Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
         int i = parts.Length - (file ? 2 : 1);
-        while (i >= 0 && Regex.IsMatch(parts[i], @"(?i)^(?:season[ ._-]*\d+|s\d+|specials?|第[零一二三四五六七八九十\d]+季)$")) i--;
+        while (i >= 0 && Regex.IsMatch(parts[i], @"(?i)^(?:season[ ._-]*\d+|s\d+|specials?|特别篇|第[零一二三四五六七八九十\d]+季)$")) i--;
         var name = i < 0 ? "" : parts[i];
         var id = Regex.Match(name, @"(?i)[\[{]tmdb(?:id)?[-= ](\d+)[\]}]");
         var year = Regex.Match(name, @"[（(](\d{4})[）)]");
@@ -165,21 +165,20 @@ public sealed class Images : IRemoteImageProvider
     {
         var series = item switch { Episode ep => ep.Series, Season season => season.Series, _ => item };
         var id = IdOf(series?.ProviderIds);
-        var list = new List<RemoteImageInfo>();
-        if (id == null) return list;
+        if (id == null) return Array.Empty<RemoteImageInfo>();
         var path = "tv/" + id;
         if (item is Episode)
         {
             var (s, e) = Naming.Parse(item.Path, item.ParentIndexNumber, item.IndexNumber);
             var rowsForItem = await Api.Episodes(id, ct); var r = Naming.Find(rowsForItem, s, e);
-            if (r == null) return list;
+            if (r == null) return Array.Empty<RemoteImageInfo>();
             path += $"/season/{r.S}/episode/{r.E}";
         }
         else if (item is Season)
         {
             var rows = await Api.Episodes(id, ct);
             var row = rows.FirstOrDefault(x => x.Season == item.IndexNumber);
-            if (row == null) return list;
+            if (row == null) return Array.Empty<RemoteImageInfo>();
             if (rows.All(x => (x.S == row.S) == (x.Season == row.Season))) path += "/season/" + row.S;
             else
             {
@@ -188,18 +187,64 @@ public sealed class Images : IRemoteImageProvider
             }
         }
         var data = await Api.Tmdb(path + "/images", ct);
-        if (item is Season && path.Contains("/season/") && data["posters"]?.Any() != true)
+        var images = TmdbImages(data, item, Config.IMAGE_LANGUAGES, item is Series ? item.GetPreferredImageLanguage(options) : null);
+        if (item is Season && path.Contains("/season/") && images.Count == 0)
         {
             var posters = await Api.SeasonPosters(id, item.IndexNumber.Value, ct);
             if (posters.Count != 0) return posters;
-            data = await Api.Tmdb("tv/" + id + "/images", ct);
+            return TmdbImages(await Api.Tmdb("tv/" + id + "/images", ct), item, Config.IMAGE_LANGUAGES);
         }
-        foreach (var key in new[] { "posters", "stills", "backdrops", "logos" })
+        return images;
+    }
+
+    public static List<RemoteImageInfo> TmdbImages(JObject data, BaseItem item, string languages, string preferredLanguages = null)
+    {
+        var list = new List<RemoteImageInfo>();
+        void Add(string key, ImageType type)
         {
-            if (item is Season && key != "posters") continue;
-            foreach (var x in data[key] ?? new JArray()) list.Add(new RemoteImageInfo { ProviderName = Name, Url = Picture(x["file_path"]), Language = (string)x["iso_639_1"], Width = (int?)x["width"], Height = (int?)x["height"], CommunityRating = (double?)x["vote_average"], Type = key == "logos" ? ImageType.Logo : key == "backdrops" ? ImageType.Backdrop : ImageType.Primary });
+            foreach (var x in data[key] ?? new JArray())
+            {
+                var width = (int?)x["width"];
+                var height = (int?)x["height"];
+                if (key == "posters" && !(height > width)) continue;
+                var url = Picture(x["file_path"]);
+                if (url == null) continue;
+                list.Add(new RemoteImageInfo
+                {
+                    ProviderName = "EmbyBangumi",
+                    Url = url,
+                    Type = type,
+                    Language = (string)x["iso_639_1"],
+                    Width = width,
+                    Height = height,
+                    CommunityRating = (double?)x["vote_average"]
+                });
+            }
         }
-        var order = Config.IMAGE_LANGUAGES.Split(',').Concat(new string[] { null }).ToList();
-        return list.OrderBy(x => order.Contains(x.Language) ? order.IndexOf(x.Language) : 999).ThenByDescending(x => x.CommunityRating).ThenByDescending(x => x.Width);
+
+        if (item is Episode) Add("stills", ImageType.Primary);
+        else Add("posters", ImageType.Primary);
+        if (item is Series)
+        {
+            Add("backdrops", ImageType.Backdrop);
+            Add("logos", ImageType.Logo);
+        }
+        var order = (languages ?? "zh,ja,en").Split(',').Select(x => x.Trim()).ToList();
+        order.Add(null);
+        var images = list.OrderBy(x => x.Type != ImageType.Primary)
+            .ThenBy(x => order.Contains(x.Language) ? order.IndexOf(x.Language) : int.MaxValue)
+            .ThenByDescending(x => item is not Episode && x.Type == ImageType.Primary ? x.Height : null)
+            .ThenByDescending(x => x.CommunityRating).ThenByDescending(x => x.Width).ToList();
+
+        if (item is Series)
+        {
+            // Emby 4.10 filters auto-downloads to preferred languages, English and untagged images.
+            var accepted = (preferredLanguages ?? "").Split(',').Select(x => x.Trim().Split('-', '_')[0])
+                .Append("en").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var posters = images.Where(x => x.Type == ImageType.Primary).ToList();
+            if (posters.Count > 0 && !posters.Any(x => string.IsNullOrEmpty(x.Language) || accepted.Contains(x.Language)))
+                posters[0].Language = null;
+        }
+        return images;
     }
 }

@@ -5,6 +5,7 @@ global using System.Text;
 global using System.Collections.Concurrent;
 global using MediaBrowser.Model.Plugins;
 using Microsoft.Data.Sqlite;
+using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 
 namespace EmbyBangumi;
@@ -174,6 +175,12 @@ public static class Mapping
         }
         return result;
     }
+    static string SpecialTitle(EpisodeRow row)
+    {
+        var title = Regex.Replace(row.Title ?? "", @"^\s*第\s*\d+\s*[話话集]", "");
+        return Regex.Replace(title, @"[「」『』／/]", "").Trim();
+    }
+
     public static List<EpisodeRow> Match(List<EpisodeRow> tm, List<EpisodeRow> tv)
     {
         var output = new List<EpisodeRow>();
@@ -197,6 +204,12 @@ public static class Mapping
             Pair((x, y) => !string.IsNullOrWhiteSpace(x.Title) && x.Title == y.Title && x.Date == y.Date);
             Pair((x, y) => !string.IsNullOrEmpty(x.Date) && x.Date == y.Date);
             Pair((x, y) => !string.IsNullOrWhiteSpace(x.Title) && x.Title == y.Title);
+            if (special)
+            {
+                // Multi-part specials may use quoted segments instead of slash separators.
+                var titles = a.Concat(b).Distinct().ToDictionary(x => x, SpecialTitle);
+                Pair((x, y) => titles[x].Length > 0 && titles[x] == titles[y]);
+            }
             if (!special && a.Length == b.Length && matches.Count > 0 && matches.ContainsKey(a[0]) && matches.ContainsKey(a[a.Length - 1]) &&
                 matches.All(p => Array.IndexOf(a, p.Key) == Array.IndexOf(b, p.Value)) &&
                 Enumerable.Range(0, a.Length).All(i => Compatible(a[i], b[i]) && (a[i].Date == null || b[i].Date == null || a[i].Date == b[i].Date)))

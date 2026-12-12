@@ -18,6 +18,32 @@ public class Tests
         Assert.Equal(("租借女友", 2020, null), Naming.SeriesFolder(file, true));
         Assert.Equal((0, 2), Naming.Parse("[S00E02] anime - 90.mkv"));
     }
+    [Fact]
+    public void MatchesSpecialDespiteReleaseNumberAndDifferentAirDates()
+    {
+        var file = "/动画/妖狐×僕SS (2012) [tmdbid=45282]/特别篇/特别篇 - [S00E01][VCB-Studio] Inu x Boku SS [13][Ma10p_1080p][x265_flac].mkv";
+        Assert.Equal(("妖狐×僕SS", 2012, "45282"), Naming.SeriesFolder(file, true));
+        var (season, episode) = Naming.Parse(file, 1, 13);
+        Assert.Equal((0, 1), (season, episode));
+        var special = new EpisodeRow { S = 0, E = 1, Date = "2012-09-30", Title = "御狐神くん変化／スイッチ／おままごと" };
+        var official = new EpisodeRow { S = 0, E = 1, Date = "2012-09-26", Title = "第13話　「御狐神くん変化」「スイッチ」「おままごと」", Id = "4289838" };
+        var rows = Mapping.Match([special], [official]);
+        Assert.Same(special, Naming.Find(rows, season, episode));
+        Assert.Equal("4289838", special.TvId);
+        Assert.Null(Naming.Find(rows, 1, 13));
+    }
+
+    [Theory]
+    [InlineData("other", false)]
+    [InlineData(null, true)]
+    public void RejectsConflictingOrAmbiguousSpecialTitles(string tvId, bool duplicate)
+    {
+        var special = new EpisodeRow { S = 0, E = 1, Title = "前編／後編", TvId = tvId };
+        var tv = new List<EpisodeRow> { new() { S = 0, E = 1, Title = "第13話「前編」「後編」", Id = "1" } };
+        if (duplicate) tv.Add(new EpisodeRow { S = 0, E = 2, Title = "第14話「前編」「後編」", Id = "2" });
+        Assert.Empty(Mapping.Match([special], tv));
+    }
+
     static List<EpisodeRow> Rows() => Enumerable.Range(1, 85).Select(i => new EpisodeRow { S = 1, E = i, Type = i is 25 or 50 or 66 or 85 ? "finale" : i == 38 ? "mid_season" : "standard", Id = i.ToString(), TvId = i.ToString() }).ToList();
     [Fact]
     public void AbsoluteNumbering()
