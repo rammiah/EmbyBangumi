@@ -21,7 +21,8 @@
 
 剧集优先用现有 TMDB ID 或文件夹中的 ID，再用根目录标题和年份搜索。文件可直接放在剧集目录，或放在 S01、Season 01、第一季等目录。文件名中的 SxxExx 优先于 Emby 传入的季集号。第一季越界时尝试按 TMDB 正片连续序号查找，保留文件中的本地编号。要在 Emby 显示第二季请使用 S02E01 等分季编号。插件不会重命名或迁移文件。
 
-- 未设置 TVDB_API_KEY 时保留 TMDB 原有季边界，在 finale 后拆分，mid_season 不拆。拆分季和没有原生海报的季会按实际季号查询 TheTVDB 和 fanart.tv，语言优先级由 IMAGE_LANGUAGES 设置。只填 FANART_API_KEY 即可在 finale 模式下查询 fanart.tv 季海报。未配置或没有匹配图片时回退剧集海报，无对应季简介时留空。
+- 未设置 TVDB_API_KEY 时保留 TMDB 原有季边界，在 finale 后拆分，mid_season 不拆。拆分季和没有原生海报的季会按实际季号查询 TheTVDB 和 fanart.tv，语言优先级由 IMAGE_LANGUAGES 设置。只填 FANART_API_KEY 即可在 finale 模式下查询 fanart.tv 季海报。没有匹配图片时，动画正片季会再查询 Bangumi，最后回退到剧集海报。无对应季简介时留空。
+- Bangumi 无需额外密钥。插件向 [Bangumi 搜索接口](https://bangumi.github.io/api/dist.json) 发送 TMDB 剧集原名（keyword）和动画筛选条件（filter.type 为 [2]），只选原名匹配且首播日期与本季第 1 集一致的唯一 TV 动画，使用 images.large 原图。搜索结果按 CACHE_TTL_HOURS 缓存。多条匹配、缺少日期或请求失败时跳过。
 - 已配置时以 TheTVDB official 顺序为准，优先匹配可用的单集 ID，结合日期、标题和序号。无法确定的集可能跳过。有效缓存耗尽且 TheTVDB 不可用时暂停季集刮削。更换数据源后清理映射缓存并刷新。
 - 特别篇可放在 S00 或「特别篇」目录中，按当前数据源的 S00 编号命名。常规匹配失败时，插件会去掉标题开头的「第13話」等话数和分段引号、斜线，再尝试唯一匹配。优先使用 TheTVDB 给出的插入位置，否则按日期排在下一集之前或季末。同日或缺日期无法判断时不推算。实际展示和连续播放取决于 Emby 设置及客户端。
 - 剧集和季的 TMDB 封面只选竖版海报，同一语言优先选高度较大的原图。当整部剧的主图都不符合 Emby 的自动下载语言筛选时，插件会省略首选海报的语言标签，让 Emby 可下载该主图。其余候选保留原始语言。横版背景图单独提供，单集封面使用剧照。中文图片按 zh 优先，TMDB 无法可靠区分简繁体。默认图片顺序 zh,ja,en，之后使用无语言标记图片。
@@ -56,6 +57,7 @@ ILREPACK="$PWD/.tools/ilrepack" EmbyDir=/opt/emby-server/system ./package.sh
 dotnet run --project dev
 dotnet run --project dev -- 65942
 dotnet run --project dev -- 65942 --posters 2
+dotnet run --project dev -- 280042 --posters 2
 dotnet run --project dev -- 65942 '[S02E01] ReZero.mkv'
 ```
 

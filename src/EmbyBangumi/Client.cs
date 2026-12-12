@@ -24,11 +24,12 @@ public sealed partial class Client
         await gate.WaitAsync(ct);
         try { return await work(); } finally { gate.Release(); }
     }
-    async Task<JObject> Send(string url, CancellationToken ct, object body = null, string token = null, string fanartKey = null)
+    async Task<JObject> Send(string url, CancellationToken ct, object body = null, string token = null, string fanartKey = null, string userAgent = null)
     {
         for (int i = 0; ; i++)
         {
             using var req = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, url);
+            if (userAgent != null) req.Headers.TryAddWithoutValidation("User-Agent", userAgent);
             if (fanartKey != null) req.Headers.Add("api-key", fanartKey);
             if (body != null) req.Content = new StringContent(JsonConvert.SerializeObject(body), Encoding.UTF8, "application/json");
             if (token != null) req.Headers.Authorization = new("Bearer", token);

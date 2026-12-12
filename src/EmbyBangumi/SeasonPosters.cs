@@ -6,7 +6,7 @@ namespace EmbyBangumi;
 public sealed partial class Client
 {
     static bool AllowedImage(Uri uri) => uri.Scheme == "https" && uri.IsDefaultPort &&
-        uri.Host is "image.tmdb.org" or "artworks.thetvdb.com" or "assets.fanart.tv";
+        (uri.Host is "image.tmdb.org" or "artworks.thetvdb.com" or "assets.fanart.tv" || BangumiCover(uri));
 
     Task<JObject> ArtworkData(string path, bool fanart, CancellationToken ct) =>
         Locked("art:" + path, async () =>
@@ -36,7 +36,7 @@ public sealed partial class Client
         var result = new List<RemoteImageInfo>();
         bool tvdb = !string.IsNullOrWhiteSpace(cfg.TVDB_API_KEY);
         bool fanart = !string.IsNullOrWhiteSpace(cfg.FANART_API_KEY);
-        if (!tvdb && !fanart) return result;
+        if (!tvdb && !fanart && season <= 0) return result;
 
         void Add(string url, string lang, int? width = null, int? height = null)
         {
@@ -44,30 +44,35 @@ public sealed partial class Client
             if (result.Any(x => x.Url == url)) return;
             result.Add(new RemoteImageInfo
             {
-                Url = url, Type = ImageType.Primary, ProviderName = "EmbyBangumi",
-                Width = width, Height = height,
+                Url = url,
+                Type = ImageType.Primary,
+                ProviderName = "EmbyBangumi",
+                Width = width,
+                Height = height,
                 Language = lang?.ToLowerInvariant() switch
                 {
                     "zho" or "chi" or "zh-cn" => "zh",
-                    "jpn" => "ja", "eng" => "en", "" or "00" or "und" => null,
+                    "jpn" => "ja",
+                    "eng" => "en",
+                    "" or "00" or "und" => null,
                     _ => lang
                 }
             });
         }
 
-        int id;
+        JObject show;
         try
         {
-            var show = await Tmdb($"tv/{tmdbId}?append_to_response=external_ids", ct);
-            if (!int.TryParse((string)show["external_ids"]?["tvdb_id"], out id) || id <= 0) return result;
+            show = await Tmdb($"tv/{tmdbId}?append_to_response=external_ids", ct);
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
-            warn("无法获取 TVDB ID " + e.GetType().Name);
+            warn("无法获取剧集信息 " + e.GetType().Name);
             return result;
         }
 
-        if (tvdb)
+        var hasId = int.TryParse((string)show["external_ids"]?["tvdb_id"], out var id) && id > 0;
+        if (tvdb && hasId)
         {
             JToken match = null;
             try
@@ -92,7 +97,7 @@ public sealed partial class Client
             if (match != null) Add((string)match["image"], null);
         }
 
-        if (fanart)
+        if (fanart && hasId)
         {
             try
             {
@@ -102,6 +107,18 @@ public sealed partial class Client
                         Add((string)art["url"], (string)art["lang"]);
             }
             catch (Exception e) when (!ct.IsCancellationRequested) { warn("fanart.tv 季海报查询失败 " + e.GetType().Name); }
+        }
+
+        if (result.Count == 0 && season > 0 && show.SelectTokens("genres[*].id").Any(x => (int?)x == 16))
+        {
+            try
+            {
+                var rows = await Episodes(tmdbId, ct);
+                var date = rows.FirstOrDefault(x => x.Season == season && x.Number == 1)?.Date;
+                var cover = await BangumiSeasonCover((string)show["original_name"], date, ct);
+                if (cover != null) Add(cover, null);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested) { warn("Bangumi 季海报查询失败 " + e.GetType().Name); }
         }
 
         var order = (cfg.IMAGE_LANGUAGES ?? "zh,ja,en").Split(',').Select(x => x.Trim()).ToList();
