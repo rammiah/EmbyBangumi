@@ -84,6 +84,40 @@ public class Store
     public string Get(string table, string key, int hours = 0) => Run(table, "SELECT v FROM @t WHERE k=$k AND stamp >= $time", key, "", hours > 0 ? DateTime.UtcNow.AddHours(-hours).Ticks : 0);
     public void Put(string table, string key, string value) => Run(table, "INSERT OR REPLACE INTO @t VALUES($k,$v,$time)", key, value, DateTime.UtcNow.Ticks);
     public void Clear(string table) => Run(table, "DELETE FROM @t");
+    public JArray TermShows()
+    {
+        using var con = new SqliteConnection(db);
+        con.Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = $"""
+            SELECT ids.k, m.v, t.v, c.v
+            FROM (SELECT k FROM {Terms} UNION SELECT k FROM {Conflict}) ids
+            LEFT JOIN {Meta} m ON m.k = 'tv/' || ids.k || '?language=zh-CN&append_to_response=credits'
+            LEFT JOIN {Terms} t ON t.k = ids.k
+            LEFT JOIN {Conflict} c ON c.k = ids.k
+            WHERE ids.k <> '0'
+            ORDER BY t.stamp DESC
+            """;
+        using var reader = cmd.ExecuteReader();
+        var shows = new JArray();
+        while (reader.Read())
+        {
+            var count = reader.IsDBNull(2) ? 0 : JArray.Parse(reader.GetString(2)).Count;
+            var pending = reader.IsDBNull(3) ? 0 : JArray.Parse(reader.GetString(3)).Count;
+            if (count + pending == 0) continue;
+            var show = reader.IsDBNull(1) ? null : JObject.Parse(reader.GetString(1));
+            shows.Add(new JObject
+            {
+                ["id"] = reader.GetString(0),
+                ["name"] = show?["name"],
+                ["original"] = show?["original_name"],
+                ["date"] = show?["first_air_date"],
+                ["count"] = count,
+                ["pending"] = pending
+            });
+        }
+        return shows;
+    }
     public JArray List(string table, string id) => JArray.Parse(Get(table, id) ?? "[]");
 }
 

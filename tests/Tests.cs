@@ -143,21 +143,55 @@ public class Tests
         Assert.Equal(5, calls);
     }
     [Fact]
-    public async Task ManualWins()
+    public void ListsOnlySeriesWithTermsOrPendingSuggestions()
     {
         var db = Temp();
+        db.Put(Store.Terms, "0", "[{}]");
+        db.Put(Store.Terms, "1", "[]");
+        db.Put(Store.Terms, "2", "[{},{}]");
+        db.Put(Store.Meta, "tv/2?language=zh-CN&append_to_response=credits", "{name:'作品'}");
+        db.Put(Store.Conflict, "3", "[{}]");
+        var shows = db.TermShows();
+        Assert.Equal(2, shows.Count);
+        Assert.Equal("作品", (string)shows[0]["name"]);
+        Assert.Equal(2, (int)shows[0]["count"]);
+        Assert.Equal("3", (string)shows[1]["id"]);
+        Assert.Equal(1, (int)shows[1]["pending"]);
+    }
+
+    [Fact]
+    public async Task SearchesShowsByEncodedNameAndPrefersConfiguredCountries()
+    {
+        var cfg = new Settings { TMDB_API_KEY = "test", TMDB_COUNTRIES = "JP", TMDB_LANGUAGE = "zh-CN" };
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(req =>
+        {
+            Assert.Contains("search/tv?language=zh-CN&query=A%26B%20%23", req.RequestUri.AbsoluteUri);
+            return Task.FromResult("{results:[{id:1,origin_country:['US']},{id:2,origin_country:['JP']}]}");
+        })));
+        var results = await api.SearchShows(" A&B # ", null, default);
+        Assert.Equal(new[] { 2, 1 }, results.Select(x => (int)x["id"]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrefersSeriesTermsAndOnlyFlagsLocalConflicts(bool localManual)
+    {
+        var db = Temp();
+        if (localManual) db.Put(Store.Terms, "2", "[{language:'ja',source:'レム',target:'作品',manual:true}]");
         db.Put(Store.Terms, "0", "[{language:'ja',source:'レム',target:'人工',manual:true}]");
         var api = new Client(Ai(), db, new HttpClient(new Fake(async req =>
         {
             var input = JObject.Parse(await req.Content.ReadAsStringAsync());
             if ((string)input["model"] == "qwen-plus")
                 return JObject.FromObject(new { choices = new[] { new { message = new { content = "{terms:[{source:'レム',target:'自动',language:'ja'}]}" } } } }).ToString();
-            Assert.Equal("人工", (string)input["translation_options"]["terms"][0]["target"]);
-            return "{choices:[{message:{content:'人工'}}]}";
+            var term = Assert.Single(input["translation_options"]["terms"]);
+            return "{choices:[{message:{content:'" + term["target"] + "'}}]}";
         })));
         await api.Extract("2", new[] { "レム" }, default);
-        Assert.Single(db.List(Store.Conflict, "2"));
-        Assert.Equal("人工", await api.Translate("2", "レム", "ja", default));
+        Assert.Equal(localManual ? 1 : 0, db.List(Store.Conflict, "2").Count);
+        Assert.Equal(localManual ? "作品" : "自动", await api.Translate("2", "レム", "ja", default));
+        Assert.Equal("人工", await api.Translate("3", "レム", "ja", default));
     }
 
     [Theory]

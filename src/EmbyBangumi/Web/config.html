@@ -1,19 +1,56 @@
 <div data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox" data-controller="__plugin/EmbyBangumi.js">
  <div data-role="content"><div class="content-primary" style="max-width:60em">
   <h1>EmbyBangumi</h1>
+  <nav><button class="raised emby-button" id="ebSettingsTab">设置与诊断</button><button class="raised emby-button" id="ebShowsTab">番剧</button></nav>
+  <section id="ebSettings">
   <form id="ebForm"><div id="ebFields"></div>
    <button is="emby-button" type="submit" class="raised button-submit block">保存设置</button>
   </form>
   <h2>连接与映射诊断</h2>
   <p>先保存设置，再测试。模型测试会发送下方文本并可能产生费用。</p>
-  <input is="emby-input" id="ebSeries" label="TMDB 剧集 ID（0 为全局术语）" type="number" min="0" value="65942">
+  <input is="emby-input" id="ebSeries" label="诊断用 TMDB 剧集 ID" type="number" min="0" value="65942">
   <select id="ebLang"><option value="ja">日语</option><option value="en">英语</option></select>
   <input is="emby-input" id="ebText" label="测试原文" value="スバルはエミリアを救うため、死に戻りを繰り返す。">
   <div id="ebActions"></div>
   <pre style="white-space:pre-wrap;max-height:24em;overflow:auto" id="ebOutput"></pre>
-  <h2>术语管理</h2>
-  <p>读取后可编辑 JSON。将待确认项从 pending 移到 terms 并替换冲突项即可采用。手工修改优先。重新提取将在下一次需要翻译时执行。</p>
-  <textarea style="width:100%" rows="14" id="ebTerms"></textarea>
   <div id="ebTools"></div>
+  </section>
+  <section id="ebShows" hidden>
+   <style>
+    #ebShows fieldset { border:0; padding:0; margin:0; min-width:0 }
+    #ebShows .ebRow { display:flex; flex-wrap:wrap; gap:.6em; align-items:center; padding:.45em 0 }
+    #ebShows input, #ebShows select { padding:.65em; border:1px solid #8888; border-radius:.35em; background:transparent; color:inherit; font:inherit }
+    #ebShows option { color:#222; background:white }
+    #ebShows input { flex:1 1 10em; min-width:0 }
+    #ebShows button { margin:0; text-transform:none }
+    #ebShows .ebLine { border-bottom:1px solid #8885 }
+    #ebShows .ebTitle { flex:1 1 15em; overflow-wrap:anywhere }
+    #ebShows small { display:block; opacity:.8; margin-top:.35em }
+   </style>
+   <fieldset id="ebPanel">
+    <div id="ebBrowse">
+     <h2>番剧</h2>
+     <form id="ebSearch" class="ebRow">
+      <input type="search" id="ebQuery" aria-label="作品名称或 TMDB ID" placeholder="作品名称或 TMDB ID" required>
+      <button class="raised button-submit emby-button">搜索作品</button>
+     </form>
+     <div class="ebRow" id="ebBrowseActions"></div>
+     <h3 id="ebResultsTitle"></h3>
+     <div id="ebResults"></div>
+    </div>
+    <div id="ebEditor" hidden>
+     <div id="ebBack" class="ebRow"></div>
+     <h2 id="ebTitle"></h2>
+     <h3>翻译术语管理</h3>
+     <p>各季共用作品术语。相同语言和原文优先使用作品译名，全局术语仅作补充。</p>
+     <div class="ebRow" id="ebEditActions"></div>
+     <div id="ebStatus" role="status"></div>
+     <div id="ebPending"></div>
+     <h3 id="ebCount"></h3>
+     <div id="ebTerms"></div>
+    </div>
+   </fieldset>
+   <p id="ebNotice" role="alert"></p>
+  </section>
  </div></div>
 </div>

@@ -51,6 +51,15 @@ public sealed partial class Client
         db.Put(Meta, path, data.ToString(Formatting.None));
         return data;
     }, ct);
+    public async Task<IEnumerable<JToken>> SearchShows(string name, int? year, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException(nameof(name));
+        var path = "search/tv?language=" + Uri.EscapeDataString(cfg.TMDB_LANGUAGE ?? "zh-CN")
+            + "&query=" + Uri.EscapeDataString(name.Trim()) + (year.HasValue ? "&first_air_date_year=" + year : "");
+        var list = (await Tmdb(path, ct))["results"];
+        var countries = (cfg.TMDB_COUNTRIES ?? "").Split(',');
+        return list.OrderByDescending(x => x["origin_country"]?.Any(c => countries.Contains((string)c)) == true);
+    }
     const string Tv = "https://api4.thetvdb.com/v4/";
     string bearer;
     public async Task Login(CancellationToken ct)

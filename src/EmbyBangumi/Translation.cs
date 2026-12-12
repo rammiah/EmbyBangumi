@@ -33,6 +33,14 @@ public sealed partial class Client
         !string.IsNullOrWhiteSpace((string)t["source"]) && !string.IsNullOrWhiteSpace((string)t["target"]) &&
         (string)t["language"] is "ja" or "en";
     static string Key(JToken t) => t["language"] + ":" + t["source"];
+    IEnumerable<JToken> PreferredTerms(string id)
+    {
+        IEnumerable<JToken> Scope(string key) => db.List(Terms, key).Where(Valid)
+            .OrderByDescending(t => (bool?)t["manual"] ?? true);
+        var terms = Scope(id);
+        if (id != "0") terms = terms.Concat(Scope("0"));
+        return terms.DistinctBy(Key);
+    }
     public Task<bool> Extract(string id, IEnumerable<string> inputs, CancellationToken ct) => Locked("terms" + id, async () =>
     {
         var known = db.List(Terms, id);
@@ -44,11 +52,11 @@ public sealed partial class Client
             var batch = new List<string>();
             do { batch.Add(todo.Dequeue()); } while (todo.Count > 0 && batch.Sum(x => x.Length) + todo.Peek().Length < 6000);
             var text = string.Join("\n", batch);
-            var old = new JArray(known.Concat(db.List(Terms, "0")).Where(t => text.Contains((string)t["source"])));
+            var old = new JArray(known.Where(t => text.Contains((string)t["source"])));
             foreach (JObject term in await Suggestions(text + "\n已有术语 " + old.ToString(Formatting.None), ct))
             {
                 if (!text.Contains((string)term["source"])) continue;
-                var existing = known.Concat(db.List(Terms, "0")).FirstOrDefault(x => Key(x) == Key(term));
+                var existing = known.FirstOrDefault(x => Key(x) == Key(term));
                 if (existing != null && (string)existing["target"] == (string)term["target"]) continue;
                 term["manual"] = false;
                 if (existing == null && cfg.TERMINOLOGY_AUTO_APPLY) known.Add(term);
@@ -64,8 +72,8 @@ public sealed partial class Client
         if (string.IsNullOrWhiteSpace(text) || (!test && !cfg.TRANSLATION_ENABLED)) return text;
         var used = new JArray();
         var remaining = text;
-        foreach (var t in db.List(Terms, id).Concat(db.List(Terms, "0")).Where(t => Valid(t) && (string)t["language"] == lang)
-            .OrderByDescending(t => (bool?)t["manual"] ?? true).GroupBy(Key).Select(g => g.First()).OrderByDescending(t => ((string)t["source"]).Length))
+        foreach (var t in PreferredTerms(id).Where(t => (string)t["language"] == lang)
+            .OrderByDescending(t => ((string)t["source"]).Length))
         {
             var src = (string)t["source"];
             if (!remaining.Contains(src)) continue;

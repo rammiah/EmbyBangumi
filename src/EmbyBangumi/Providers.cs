@@ -83,8 +83,7 @@ public sealed class Shows : Provider<Series, SeriesInfo>, ISeriesMetadataProvide
         var year = info.Year ?? folder.year;
         var id = IdOf(info.ProviderIds) ?? folder.id;
         if (id != null) return await base.GetSearchResults(info, ct);
-        var list = (await Api.Tmdb("search/tv?language=" + Uri.EscapeDataString(Config.TMDB_LANGUAGE ?? "zh-CN") + "&query=" + Uri.EscapeDataString(name) + (year.HasValue ? "&first_air_date_year=" + year : ""), ct))["results"];
-        return list.OrderByDescending(x => x["origin_country"]?.Any(c => Config.TMDB_COUNTRIES.Split(',').Contains((string)c)) == true)
+        return (await Api.SearchShows(name, year, ct))
         .Select(x => new RemoteSearchResult { Name = MetadataText.Clean((string)x["name"]), OriginalTitle = MetadataText.Clean((string)x["original_name"]), Overview = MetadataText.Clean((string)x["overview"]), ImageUrl = Picture(x["poster_path"]), SearchProviderName = Name, ProviderIds = { ["Tmdb"] = (string)x["id"] } });
     }
     protected override async Task<Series> Load(SeriesInfo info, CancellationToken ct)

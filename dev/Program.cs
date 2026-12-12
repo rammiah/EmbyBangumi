@@ -5,7 +5,9 @@ if (args.Length == 0)
     foreach (var dir in new[] { "S01/", "Season 01/", "" }) test.FileName("/动画/租借女友 (2020)/" + dir);
     test.AbsoluteNumbering(); test.ReZero(); test.Specials(); test.Dev();
     await test.SharedModels(); await test.TvdbOutage();
-    await test.Fallback(); await test.PagedMapping(); await test.ManualWins();
+    await test.Fallback(); await test.PagedMapping();
+    await test.PrefersSeriesTermsAndOnlyFlagsLocalConflicts(true);
+    await test.PrefersSeriesTermsAndOnlyFlagsLocalConflicts(false);
     Console.WriteLine("Offline tests passed");
 }
 else if (int.TryParse(args[0], out var id))
