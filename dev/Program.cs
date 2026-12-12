@@ -25,7 +25,7 @@ else if (int.TryParse(args[0], out var id))
         {
             var (s, e) = Naming.Parse(args[1]);
             var row = Naming.Find(rows, s, e) ?? throw new InvalidOperationException("没有匹配的剧集");
-            var data = await api.Tmdb($"tv/{id}/season/{row.S}/episode/{row.E}?language=zh-CN", default);
+            var data = await api.EpisodeDetails(id.ToString(), row, default);
             await api.Localize(id.ToString(), data, row, default);
             Console.WriteLine($"S{s:00}E{e:00} -> S{row.S:00}E{row.E:00} {data["name"]} {data["air_date"]} {data["still_path"]}");
             return;

@@ -76,7 +76,7 @@ public sealed partial class Client
     public Task<List<EpisodeRow>> Episodes(string id, CancellationToken ct) => Locked("series" + id, async () =>
     {
         var official = !string.IsNullOrWhiteSpace(cfg.TVDB_API_KEY);
-        var key = "v2:" + id + ":" + official;
+        var key = "v3:" + id + ":" + official;
         var cached = db.Get(Map, key, Math.Max(1, cfg.CACHE_TTL_HOURS));
         if (cached != null) return JsonConvert.DeserializeObject<List<EpisodeRow>>(cached);
         var series = await Tmdb($"tv/{id}?append_to_response=external_ids", ct);
@@ -96,18 +96,55 @@ public sealed partial class Client
         {
             var tvId = (string)series["external_ids"]?["tvdb_id"] ?? throw new InvalidOperationException("缺少 TVDB 关联");
             var tv = await Official(tvId, ct);
-            // Fetch individual external IDs only for ambiguous dates to limit requests.
-            foreach (var x in rows.Where(r => string.IsNullOrEmpty(r.Date) || tv.Count(y => y.Date == r.Date) != 1 || rows.Count(y => y.Date == r.Date) != 1))
-            {
-                var ids = await Tmdb($"tv/{id}/season/{x.S}/episode/{x.E}/external_ids", ct);
-                x.TvId = (string)ids["tvdb_id"];
-            }
+            await ResolveAmbiguousIds(id, rows, tv, ct);
             result = Mapping.Match(rows, tv);
             if (result.Count != rows.Count) warn($"TMDB {id} matched {result.Count}/{rows.Count}");
         }
         if (result.Count > 0) db.Put(Map, key, JsonConvert.SerializeObject(result));
         return result;
     }, ct);
+    public Task<JObject> EpisodeDetails(string id, EpisodeRow row, CancellationToken ct) =>
+        Tmdb($"tv/{id}/season/{row.S}/episode/{row.E}?language=zh-CN&append_to_response=external_ids", ct);
+
+    // Bound concurrent lookups across simultaneous library scans.
+    readonly SemaphoreSlim lookupSlots = new(4);
+    async Task ResolveAmbiguousIds(string id, List<EpisodeRow> rows, List<EpisodeRow> tv, CancellationToken ct)
+    {
+        // A special and a regular episode can air on the same day without competing.
+        static (bool, string) Airing(EpisodeRow x) => (x.S == 0, x.Date);
+        var localDates = rows.ToLookup(Airing);
+        var officialDates = tv.ToLookup(Airing);
+        var pending = new List<EpisodeRow>();
+        var ttl = Math.Max(1, cfg.CACHE_TTL_HOURS);
+        foreach (var row in rows)
+        {
+            if (!string.IsNullOrEmpty(row.TvId)) continue;
+            var key = Airing(row);
+            if (!string.IsNullOrEmpty(row.Date) && localDates[key].Count() == 1 && officialDates[key].Count() == 1)
+                continue;
+
+            // Reuse v1.0.1's cached lookups until they expire, including known null IDs.
+            var cached = db.Get(Meta, $"tv/{id}/season/{row.S}/episode/{row.E}/external_ids", ttl);
+            if (cached != null) row.TvId = (string)JObject.Parse(cached)["tvdb_id"];
+            else pending.Add(row);
+        }
+
+        await Parallel.ForEachAsync(pending, new ParallelOptions
+        {
+            CancellationToken = ct,
+            MaxDegreeOfParallelism = 4
+        }, async (row, token) =>
+        {
+            await lookupSlots.WaitAsync(token);
+            try
+            {
+                var details = await EpisodeDetails(id, row, token);
+                row.TvId = (string)details["external_ids"]?["tvdb_id"];
+            }
+            finally { lookupSlots.Release(); }
+        });
+    }
+
     public async Task<MediaBrowser.Common.Net.HttpResponseInfo> Image(string url, CancellationToken ct)
     {
         var uri = new Uri(url);

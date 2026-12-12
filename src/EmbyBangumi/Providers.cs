@@ -146,7 +146,7 @@ public sealed class Episodes : Provider<Episode, EpisodeInfo>
         var (s, e) = Naming.Parse(info.Path, info.ParentIndexNumber, info.IndexNumber);
         var rowsForItem = await Api.Episodes(id, ct); var r = Naming.Find(rowsForItem, s, e);
         if (r == null) return null;
-        var data = await Api.Tmdb($"tv/{id}/season/{r.S}/episode/{r.E}?language=zh-CN&append_to_response=external_ids", ct);
+        var data = await Api.EpisodeDetails(id, r, ct);
         var external = (string)data["external_ids"]?["tvdb_id"];
         if (external != null && r.TvId != null && external != r.TvId) { Log($"TMDB {id} S{s}E{e} TVDB ID 冲突"); return null; }
         await Api.Localize(id, data, r, ct);
