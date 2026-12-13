@@ -245,7 +245,7 @@ public class Tests
                 "/v4/login" => "{data:{token:'token'}}",
                 "/v4/series/123/extended" => "{data:{seasons:[{number:2,type:{type:'dvd'},id:22},{number:2,type:{type:'official'},id:23}]}}",
                 "/v4/seasons/23/extended" => "{data:{artwork:[{width:600,height:900,language:'jpn',image:'https://artworks.thetvdb.com/banners/j.jpg'},{width:900,height:200,image:'https://artworks.thetvdb.com/banners/banner.jpg'}]}}",
-                "/v3/tv/123" when req.Headers.GetValues("api-key").Single()=="fan" => "{seasonposter:[{season:'1',lang:'zh',url:'https://assets.fanart.tv/wrong.jpg'},{season:'2',lang:'zh',url:'https://assets.fanart.tv/right.jpg'}]}",
+                "/v3/tv/123" when req.Headers.GetValues("api-key").Single() == "fan" => "{seasonposter:[{season:'1',lang:'zh',url:'https://assets.fanart.tv/wrong.jpg'},{season:'2',lang:'zh',url:'https://assets.fanart.tv/right.jpg'}]}",
                 _ => throw new InvalidOperationException()
             });
         })));
@@ -257,5 +257,69 @@ public class Tests
         int count = calls.Count;
         await api.SeasonPosters("65942", 2, default);
         Assert.Equal(count, calls.Count);
+    }
+
+    [Theory]
+    [InlineData("チェンソーマン", "チェンソーマン", "电锯人", true)]
+    [InlineData("呪術廻戦", "呪術廻戦", "咒术回战", true)]
+    [InlineData("Tomb Raider King", "도굴왕", "盜墓王", false)]
+    public async Task ResolvesNonChineseSeriesTitleFromAlternativeTitles(string name, string original, string expected, bool hasCn)
+    {
+        int calls = 0;
+        var cfg = new Settings { TMDB_API_KEY = "tm" };
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(req =>
+        {
+            calls++;
+            Assert.Equal("/3/tv/114410/alternative_titles", req.RequestUri.AbsolutePath);
+            var results = new JArray(
+                new JObject { ["iso_3166_1"] = "JP", ["title"] = "俺妹", ["type"] = "" },
+                new JObject { ["iso_3166_1"] = "CN", ["title"] = "CSM", ["type"] = "" },
+                new JObject { ["iso_3166_1"] = "TW", ["title"] = hasCn ? "鏈鋸人" : expected, ["type"] = "" });
+            if (hasCn)
+            {
+                results.Add(new JObject { ["iso_3166_1"] = "CN", ["title"] = "简称版", ["type"] = "abbreviation" });
+                results.Add(new JObject { ["iso_3166_1"] = "CN", ["title"] = expected, ["type"] = "" });
+            }
+            return Task.FromResult(new JObject { ["results"] = results }.ToString());
+        })));
+        var first = new JObject { ["name"] = name, ["original_name"] = original, ["overview"] = "已有中文简介" };
+        await api.Localize("114410", first, null, default);
+        Assert.Equal(expected, (string)first["name"]);
+        Assert.Equal(1, calls);
+
+        var second = new JObject { ["name"] = name, ["original_name"] = original, ["overview"] = "已有中文简介" };
+        await api.Localize("114410", second, null, default);
+        Assert.Equal(expected, (string)second["name"]);
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("ReLIFE", "ReLIFE")]
+    [InlineData("Rewrite", "Rewrite")]
+    [InlineData("One Room", "One Room")]
+    [InlineData("relife", "ReLIFE")]
+    public async Task KeepsMatchingEnglishSeriesTitlesUntouched(string name, string original)
+    {
+        var cfg = Ai();
+        cfg.TMDB_API_KEY = "tm";
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(_ => throw new InvalidOperationException())));
+        var show = new JObject { ["name"] = name, ["original_name"] = original, ["overview"] = "已有中文简介" };
+        await api.Localize("66941", show, null, default);
+        Assert.Equal(name, (string)show["name"]);
+    }
+
+    [Fact]
+    public async Task TranslatesSeriesTitleWhenNoChineseAlternativeTitleExists()
+    {
+        var cfg = Ai();
+        cfg.TERMINOLOGY_ENABLED = false;
+        cfg.TMDB_API_KEY = "tm";
+        var api = new Client(cfg, Temp(), new HttpClient(new Fake(req => Task.FromResult(
+            req.Method == HttpMethod.Post ? "{choices:[{message:{content:'新番译名'}}]}" :
+            req.RequestUri.AbsolutePath.EndsWith("/alternative_titles") ? "{results:[]}" :
+            "{name:'新番タイトル'}"))));
+        var show = new JObject { ["name"] = "新番タイトル", ["original_name"] = "新番タイトル", ["overview"] = "已有中文简介" };
+        await api.Localize("999", show, null, default);
+        Assert.Equal("新番译名", (string)show["name"]);
     }
 }

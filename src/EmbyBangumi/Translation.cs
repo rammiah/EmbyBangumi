@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using static EmbyBangumi.Store;
 namespace EmbyBangumi;
 
@@ -99,10 +100,45 @@ public sealed partial class Client
             return value;
         }, ct);
     }
+    static readonly Regex ChineseIdeograph = new(@"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]");
+    static readonly Regex NonChineseEastAsian = new(
+        @"[\u3041-\u3096\u309D-\u309F\u30A1-\u30FA\u30FD-\u30FF\u31F0-\u31FF\uFF66-\uFF9F\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F" +
+        @"呪廻戦撃錬桜気発変観験駅沢渋涙嬢歳殻満瀬獣畳県砕稲穂粋絵継続総緑縁縄縦繊聴脳臓薬覚覧訳読頼顔顕駆騒髪鶏麺黒黙齢]");
+    static readonly Regex LatinLetter = new(@"[A-Za-z]");
+    static readonly string[] ChineseRegions = { "CN", "SG", "TW", "HK" };
+    public static bool IsChinese(string text) => !string.IsNullOrWhiteSpace(text) &&
+        ChineseIdeograph.IsMatch(text) && !NonChineseEastAsian.IsMatch(text);
+    static bool IsEnglish(string text) => !string.IsNullOrWhiteSpace(text) &&
+        LatinLetter.IsMatch(text) && !ChineseIdeograph.IsMatch(text) && !NonChineseEastAsian.IsMatch(text);
+    public static bool IsSameEnglishTitle(string name, string originalName) => IsEnglish(name) && IsEnglish(originalName) &&
+        string.Equals(MetadataText.Clean(name), MetadataText.Clean(originalName), StringComparison.OrdinalIgnoreCase);
+    async Task<string> AlternativeTitle(string id, CancellationToken ct)
+    {
+        try
+        {
+            var data = await Tmdb($"tv/{id}/alternative_titles", ct);
+            return data["results"]?.OfType<JObject>()
+                .Select(x => (region: Array.IndexOf(ChineseRegions, (string)x["iso_3166_1"]),
+                    typed: !string.IsNullOrWhiteSpace((string)x["type"]),
+                    title: ((string)x["title"])?.Trim()))
+                .Where(x => x.region >= 0 && IsChinese(x.title))
+                .OrderBy(x => x.region).ThenBy(x => x.typed)
+                .Select(x => x.title).FirstOrDefault();
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested) { warn("别名获取失败 " + e.GetType().Name); return null; }
+    }
     public async Task Localize(string id, JObject data, EpisodeRow row, CancellationToken ct, int? seasonNumber = null)
     {
+        bool series = row == null && !seasonNumber.HasValue;
+        bool keepTitle = series && IsSameEnglishTitle((string)data["name"], (string)data["original_name"]);
+        if (series && !keepTitle && !IsChinese((string)data["name"]))
+        {
+            var alias = await AlternativeTitle(id, ct);
+            if (alias != null) data["name"] = alias;
+        }
         var fields = new[] { "name", "overview" }.Where(k => string.IsNullOrWhiteSpace((string)data[k]) ||
-            (row != null && k == "name" && System.Text.RegularExpressions.Regex.IsMatch((string)data[k], @"^(第\s*\d+\s*集|Episode \d+)$"))).ToList();
+            (cfg.TRANSLATION_ENABLED && series && k == "name" && !keepTitle && !IsChinese((string)data[k])) ||
+            (row != null && k == "name" && Regex.IsMatch((string)data[k], @"^(第\s*\d+\s*集|Episode \d+)$"))).ToList();
         if (fields.Count == 0) return;
         var sources = new Dictionary<string, (string text, string lang)>();
         var path = seasonNumber.HasValue ? $"tv/{id}/season/{seasonNumber}" : $"tv/{id}" + (row == null ? "" : $"/season/{row.S}/episode/{row.E}");
