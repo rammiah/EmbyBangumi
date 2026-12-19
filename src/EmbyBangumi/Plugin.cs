@@ -1,13 +1,16 @@
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Common.Configuration;
+using MediaBrowser.Model.Drawing;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Logging;
 namespace EmbyBangumi;
 
-public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
+public sealed class Plugin : BasePlugin<Settings>, IHasWebPages, IHasThumbImage
 {
     public override string Name => "EmbyBangumi";
     public override Guid Id => new("f641aa10-433c-435d-bc86-211f80579602");
+    public ImageFormat ThumbImageFormat => ImageFormat.Png;
+    public Stream GetThumbImage() => typeof(Plugin).Assembly.GetManifestResourceStream("EmbyBangumi.Web.icon.png");
     public static Plugin Instance;
     public static Settings Config => Instance.Configuration;
     public static Store Db;
@@ -34,7 +37,15 @@ public sealed class Plugin : BasePlugin<Settings>, IHasWebPages
     public static string Picture(JToken p) => string.IsNullOrEmpty((string)p) ? null : "https://image.tmdb.org/t/p/original" + p;
     public IEnumerable<PluginPageInfo> GetPages()
     {
-        yield return new() { Name = Name, EmbeddedResourcePath = "EmbyBangumi.Web.config.html" };
+        yield return new()
+        {
+            Name = Name,
+            DisplayName = Name,
+            EmbeddedResourcePath = "EmbyBangumi.Web.config.html",
+            EnableInMainMenu = true,
+            MenuSection = "advanced",
+            MenuIcon = "live_tv"
+        };
         yield return new() { Name = "EmbyBangumi.js", IsMainConfigPage = false, EmbeddedResourcePath = "EmbyBangumi.Web.config.js" };
     }
 }

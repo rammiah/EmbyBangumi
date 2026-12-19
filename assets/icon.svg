@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 256 256">
+    <title>EmbyBangumi</title>
+    <defs>
+        <linearGradient id="case" x2="0" y2="1">
+            <stop stop-color="#ff94b2"/>
+            <stop offset="1" stop-color="#ff5989"/>
+        </linearGradient>
+        <linearGradient id="glass" x2=".4" y2="1">
+            <stop stop-color="#42436c"/>
+            <stop offset="1" stop-color="#252542"/>
+        </linearGradient>
+        <g id="ear">
+            <path fill="#ff83a8" stroke="#252542" stroke-width="10" stroke-linejoin="round"
+                  d="M37 88 Q34 51 44 26 Q48 16 59 21 Q86 33 108 62Z"/>
+            <path fill="#ffe2dc" d="M54 71 Q53 57 57 40 Q74 49 84 61Z"/>
+        </g>
+        <g id="blush" stroke="#ff96ae" stroke-width="6" stroke-linecap="round">
+            <path d="M0 0l-4 9M12 0l-4 9"/>
+        </g>
+    </defs>
+    <g fill="#252542">
+        <rect x="45" y="207" width="37" height="29" rx="12"/>
+        <rect x="174" y="207" width="37" height="29" rx="12"/>
+    </g>
+    <use href="#ear"/>
+    <use href="#ear" transform="translate(256 0) scale(-1 1)"/>
+    <path fill="url(#case)" stroke="#252542" stroke-width="10"
+          d="M128 57 C225 57 241 59 241 135 C241 210 231 219 128 219
+             C25 219 15 210 15 135 C15 59 31 57 128 57Z"/>
+    <path fill="url(#glass)" stroke="#252542" stroke-width="8"
+          d="M128 80 C206 80 218 82 218 134 C218 186 206 188 128 188
+             C50 188 38 186 38 134 C38 82 50 80 128 80Z"/>
+    <path fill="#fffaf2" d="M107 109 Q107 99 116 104 L159 128 Q169 134 159 140 L116 164 Q107 169 107 159Z"/>
+    <use href="#blush" x="65" y="146"/>
+    <use href="#blush" x="179" y="146"/>
+    <path d="M118 201h20" stroke="#fffaf2" stroke-width="8" stroke-linecap="round"/>
+</svg>

@@ -5,7 +5,7 @@
 ## 安装
 
 1. 停止 Emby，将打包后的 `dist/EmbyBangumi.dll` 放进 Emby 数据目录的 `plugins/`，再启动服务器。只复制此 DLL，构建目录里的 DLL 未合并依赖。验证平台为 Linux x64，需要 .NET 8 宿主及可加载的系统 libsqlite3。
-2. 在管理后台的插件设置中填写 TMDB API Key。若需要代理，填写 Emby 进程可访问的 HTTP 代理地址。容器内 localhost 指向容器自身。
+2. 在管理后台左侧打开「高级 → EmbyBangumi」，填写 TMDB API Key。也可从「插件」列表进入同一设置页。若需要代理，填写 Emby 进程可访问的 HTTP 代理地址。容器内 localhost 指向容器自身。
 3. 需要按 TheTVDB 分季时填入 TheTVDB v4 API Key，订阅方式的密钥还需 PIN。保存后测试连接，并用 TMDB ID 预览季集映射。
 4. 在电视节目媒体库中为剧集、季、单集及图片选择 EmbyBangumi，放到其他远程提供器之前。先用单部剧刷新核对结果。其他提供器可能在本插件返回空结果时补写数据，严格要求一致时停用它们。
 5. 配置由 Emby 保存。限制配置目录的读取权限，密钥输入遮罩不代表磁盘加密。缓存和术语保存在服务器数据路径的 EmbyBangumi.db。
