@@ -11,6 +11,7 @@
 
 Use the .NET 10 or 11 SDK with the .NET 10 runtime for tests and the harness. Run commands from the repository root.
 
+- Bump the patch version in `src/EmbyBangumi/EmbyBangumi.csproj` once per plugin change, including embedded admin resources. After packaging, verify that `dist/EmbyBangumi.dll` has the new assembly version.
 - `dotnet restore` restores solution dependencies.
 - `dotnet build -c Release` builds all three projects.
 - `dotnet test tests -c Release` runs the complete xUnit suite.

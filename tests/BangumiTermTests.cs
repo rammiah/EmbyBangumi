@@ -23,7 +23,9 @@ public class BangumiTermTests
             if (uri.Host == "api.themoviedb.org")
             {
                 json = uri.Query.Contains("ja-JP") ? "{overview:'" + Text + "'}" :
-                    "{original_name:'" + Show + "',original_language:'ja',first_air_date:'2026-10-04',seasons:[],credits:{cast:[{character:'Empee (voice)'}]}}";
+                    "{original_name:'" + Show + "',original_language:'ja',first_air_date:'2026-10-04',seasons:[],credits:{cast:[" +
+                    "{original_name:'声優 甲',character:'Empee (voice)'},{original_name:'声優乙',character:'Lent (voice)'}," +
+                    "{original_name:'声優丙',character:'Misa (voice)'}]}}";
             }
             else if (uri.Host == "api.bgm.tv" && uri.AbsolutePath == "/v0/search/subjects")
             {
@@ -41,8 +43,10 @@ public class BangumiTermTests
                 Details++;
                 if (scenario == "offline") throw new HttpRequestException();
                 json = """
-                    {id:606716,crt:[{name:'レント',name_cn:'连特'},{name:'エムピー',name_cn:'艾姆菲'},
-                        {name:'ミサ',name_cn:'米莎'},{name:'ミサ',name_cn:'米莎'},{name:'ナミリア',name_cn:''},
+                    {id:606716,crt:[{name:'レント',name_cn:'连特',actors:[{name:'声優乙'}]},
+                        {name:'エムピー',name_cn:'艾姆菲',actors:[{name:'声優甲'}]},
+                        {name:'ミサ',name_cn:'米莎',actors:[{name:'声優丙'}]},{name:'ミサ',name_cn:'米莎'},
+                        {name:'ナミリア',name_cn:'',actors:[{name:'声優丙'}]},
                         {name:'ガイ',name_cn:'Guy'},{name:'ジン',name_cn:'仁'},{name:'ジン',name_cn:'金'}]}
                     """;
             }
@@ -89,7 +93,7 @@ public class BangumiTermTests
         db.Put(Store.Terms, Id, """
             [{language:'ja',source:'エムピー',target:'Empee',manual:false},
              {language:'ja',source:'レント',target:'手工',manual:true},
-             {language:'en',source:'Empee',target:'英文',manual:false}]
+             {language:'en',source:'Empee',target:'Empee',category:'角色',manual:false}]
             """);
         var handler = new Handler("ok");
         var api = Create(db, handler);
@@ -104,8 +108,47 @@ public class BangumiTermTests
         var imported = known.Single(x => (string)x["source"] == "エムピー");
         Assert.False((bool)imported["manual"]);
         Assert.Equal("bangumi", (string)imported["origin"]);
-        Assert.Equal(new[] { "艾姆菲", "手工", "英文", "米莎", "魔藏库" }, known.Select(t => (string)t["target"]));
+        Assert.DoesNotContain("Empee (voice)", handler.Context);
+        Assert.Equal("Empee", (string)imported["english"]);
+        Assert.Equal(new[] { "艾姆菲", "手工", "米莎", "魔藏库" }, known.Select(t => (string)t["target"]));
         Assert.Equal(new[] { "连特", "模型译名" }, db.List(Store.Conflict, Id).Select(t => (string)t["target"]));
+        await api.Translate(Id, "Lent", "en", default);
+        Assert.Equal("手工", (string)Assert.Single(handler.Options["terms"])["target"]);
+    }
+
+    [Fact]
+    public async Task UsesOneTranslationForBothNamesAndSkipsAmbiguousVoiceActors()
+    {
+        var db = new Store(Path.GetTempFileName());
+        db.Put(Store.Conflict, Id, "[{language:'en',source:'Empee',target:'旧建议',manual:false}]");
+        var handler = new Handler("ok");
+        var api = Create(db, handler);
+        await Localize(api);
+        await api.Translate(Id, "Empee, Lent, Misa", "en", default);
+        Assert.Equal("English", (string)handler.Options["source_lang"]);
+        Assert.Equal(new[] { "Empee", "Lent" }, handler.Options["terms"].Select(t => (string)t["source"]));
+        Assert.Equal(new[] { "艾姆菲", "连特" }, handler.Options["terms"].Select(t => (string)t["target"]));
+        Assert.DoesNotContain(db.List(Store.Conflict, Id), t => (string)t["language"] == "en");
+
+        var terms = db.List(Store.Terms, Id);
+        terms.Single(t => (string)t["source"] == "エムピー")["target"] = "新译名";
+        db.Put(Store.Terms, Id, terms.ToString());
+        await api.Translate(Id, "Empee, Lent, Misa", "en", default);
+        Assert.Equal("新译名", (string)handler.Options["terms"][0]["target"]);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task RetainsManualEnglishTermsAndRespectsAutoApply(bool manual, bool auto)
+    {
+        var db = new Store(Path.GetTempFileName());
+        db.Put(Store.Terms, Id, JArray.FromObject(new[] { new { language = "en", source = "Empee", target = "保留", manual } }).ToString());
+        var handler = new Handler("ok");
+        var api = Create(db, handler, auto);
+        await Localize(api);
+        await api.Translate(Id, "Empee", "en", default);
+        Assert.Equal("保留", (string)Assert.Single(handler.Options["terms"])["target"]);
     }
 
     [Fact]

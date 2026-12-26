@@ -47,6 +47,33 @@ public sealed partial class Client
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) && BangumiCover(uri) ? url : null;
     }
 
+    static Dictionary<string, string> EnglishCharacterNames(JObject show, JArray cast)
+    {
+        static string Actor(string value) => new((value ?? "").Normalize(NormalizationForm.FormKC)
+            .Where(c => !char.IsWhiteSpace(c)).ToArray());
+        static string Role(string value)
+        {
+            var name = value?.Trim() ?? "";
+            if (name.EndsWith("(voice)", StringComparison.OrdinalIgnoreCase)) name = name[..^7].TrimEnd();
+            return name;
+        }
+
+        // A voice actor can play several characters. Never pair by cast order or by transliteration.
+        var japanese = cast.OfType<JObject>().SelectMany(x => x.SelectTokens("actors[*].name")
+            .Select(a => (actor: Actor((string)a), role: ((string)x["name"])?.Trim())))
+            .Where(x => x.actor.Length > 0).Distinct().ToLookup(x => x.actor, x => x.role);
+        var english = show.SelectTokens("credits.cast[*]").OfType<JObject>()
+            .Select(x => (actor: Actor((string)x["original_name"]), role: Role((string)x["character"])))
+            .Distinct().ToLookup(x => x.actor, x => x.role);
+        var pairs = japanese.Where(g => g.Count() == 1 && english[g.Key].Count() == 1)
+            .Select(g => (ja: g.Single(), en: english[g.Key].Single()))
+            .Where(x => !string.IsNullOrEmpty(x.ja) && IsEnglish(x.en) && x.en.IndexOfAny(['/', ',', '(', ')', '&']) < 0)
+            .Distinct().ToList();
+        var byEnglish = pairs.ToLookup(x => x.en, StringComparer.OrdinalIgnoreCase);
+        return pairs.GroupBy(x => x.ja).Where(g => g.Count() == 1 && byEnglish[g.Single().en].Count() == 1)
+            .ToDictionary(g => g.Key, g => g.Single().en);
+    }
+
     async Task AddBangumiTerms(string id, JObject show, List<string> input, CancellationToken ct)
     {
         if ((string)show["original_language"] is not (null or "ja")) return;
@@ -72,6 +99,9 @@ public sealed partial class Client
             origin = "bangumi"
         }));
         if (terms.Count == 0) return;
+        var aliases = EnglishCharacterNames(show, cast);
+        foreach (JObject term in terms)
+            if (aliases.TryGetValue((string)term["source"], out var english)) term["english"] = english;
         await Locked("terms" + id, () =>
         {
             var key = Hash("bgm:cast", id);
@@ -80,6 +110,16 @@ public sealed partial class Client
             var known = db.List(Terms, id);
             var pending = db.List(Conflict, id);
             foreach (JObject term in terms) MergeTerm(known, pending, term, fromBangumi: true);
+            if (cfg.TERMINOLOGY_AUTO_APPLY)
+            {
+                // Keep a manually edited Japanese translation as the target of its English alias.
+                foreach (var term in known.Where(t => (string)t["language"] == "ja" && (bool?)t["manual"] != false))
+                    if (aliases.TryGetValue((string)term["source"], out var english)) term["english"] = english;
+                var linked = EnglishAliases(known).Select(Key).ToHashSet();
+                foreach (var term in known.Concat(pending).Where(t => (bool?)t["manual"] == false &&
+                    (string)t["category"] is null or "角色" && linked.Contains(Key(t))).ToList())
+                    term.Remove();
+            }
             db.Put(Terms, id, known.ToString());
             db.Put(Conflict, id, pending.ToString());
             db.Put(Records, key, fingerprint);
