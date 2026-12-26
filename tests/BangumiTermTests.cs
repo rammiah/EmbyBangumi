@@ -177,4 +177,203 @@ public class BangumiTermTests
         Assert.Equal(scenario == "offline" ? 1 : 0, handler.Details);
         Assert.Equal("模型译名", (string)handler.Options["terms"][0]["target"]);
     }
+
+    sealed class PartHandler(string bangumiCast, string episodeText, Func<string, string> extractReply) : HttpMessageHandler
+    {
+        public readonly List<string> Contexts = [];
+        public JObject Options;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var uri = request.RequestUri;
+            string json;
+            if (uri.Host == "api.themoviedb.org")
+            {
+                if (uri.AbsolutePath.Contains("/season/1/episode/"))
+                    json = JObject.FromObject(new { overview = episodeText }).ToString();
+                else if (uri.AbsolutePath.EndsWith("/season/1"))
+                    json = JObject.FromObject(new { overview = "", episodes = new[] { new { name = "第12話", overview = episodeText } } }).ToString();
+                else
+                    json = JObject.FromObject(new
+                    {
+                        name = "乱世千金倪亚·利斯顿",
+                        original_name = "凶乱令嬢ニア・リストン",
+                        original_language = "ja",
+                        first_air_date = "2026-10-06",
+                        overview = "",
+                        seasons = new[] { new { season_number = 1 } },
+                        credits = new { cast = Array.Empty<object>() }
+                    }).ToString();
+            }
+            else if (uri.Host == "api.bgm.tv" && uri.AbsolutePath == "/v0/search/subjects")
+            {
+                json = JObject.FromObject(new
+                {
+                    data = new[]
+                    {
+                        new { id = 624085, type = 2, platform = "TV", name = "凶乱令嬢ニア・リストン", date = "2026-10-06", summary = "" }
+                    }
+                }).ToString();
+            }
+            else if (uri.Host == "api.bgm.tv" && uri.PathAndQuery == "/subject/624085?responseGroup=large")
+            {
+                json = bangumiCast;
+            }
+            else
+            {
+                var body = JObject.Parse(await request.Content.ReadAsStringAsync(ct));
+                string answer;
+                if (body["translation_options"] is JObject options)
+                {
+                    Options = options;
+                    answer = "译文";
+                }
+                else
+                {
+                    var context = (string)body["messages"].Last["content"];
+                    Contexts.Add(context);
+                    answer = extractReply(context);
+                }
+                json = JObject.FromObject(new { choices = new[] { new { message = new { content = answer } } } }).ToString();
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
+        }
+    }
+
+    static Client CreateCustom(Store db, HttpMessageHandler handler, bool auto = true) => new(new Settings
+    {
+        TMDB_API_KEY = "test",
+        DASHSCOPE_BASE_URL = "https://example.org/v1",
+        TRANSLATION_ENABLED = true,
+        TERMINOLOGY_ENABLED = true,
+        TERMINOLOGY_AUTO_APPLY = auto
+    }, db, new HttpClient(handler));
+
+    [Fact]
+    public async Task DerivesBangumiNamePartsNormalizesDotsAndCorrectsStaleAliases()
+    {
+        var db = new Store(Path.GetTempFileName());
+        const string seriesId = "312850";
+        db.Put(Store.Terms, seriesId, """
+            [{language:'ja',source:'リノキス・ファンク',target:'莉诺琪丝·法库',category:'角色',origin:'bangumi',manual:false},
+             {language:'ja',source:'シャロ ・ホワイト',target:'夏珞·怀特',category:'角色',origin:'bangumi',manual:false},
+             {language:'ja',source:'リノキス',target:'里诺基斯',category:'角色',manual:false},
+             {language:'ja',source:'リーノ',target:'里诺',category:'角色',manual:false},
+             {language:'ja',source:'ニア',target:'手工倪亚',category:'角色',manual:true}]
+            """);
+
+        var bgmCast = """
+            {id:624085,crt:[
+                {name:'ニア・リストン',name_cn:'倪亚·利斯顿'},
+                {name:'リノキス・ファンク',name_cn:'莉诺琪丝·法库',info:{alias:[
+                    {key:'zh',value:'黎诺'},{key:'en',value:'Rinokis Funk'},{key:'jp',value:'リーノ'}]}},
+                {name:'シャロ ・ホワイト',name_cn:'夏珞·怀特'},
+                {name:'レリアレッド・シルヴァー',name_cn:'蕾莉亚萝德·席尔瓦'},
+                {name:'エスエラ・ブランケット',name_cn:'艾思艾菈·布拉凯特'}
+            ]}
+            """;
+        var episodeText = "リノキスは新人女優シャロのメイクで冒険家「リーノ」に変身し、ファンクラブを避けてニアと合流する。";
+        var handler = new PartHandler(bgmCast, episodeText, _ =>
+            "{terms:[{language:'ja',source:'リノキス',target:'里诺基斯',category:'角色'},{language:'ja',source:'リーノ',target:'黎诺',category:'角色'}]}");
+        var api = CreateCustom(db, handler);
+
+        var item = new JObject { ["name"] = "第12集", ["overview"] = "" };
+        await api.Localize(seriesId, item, new EpisodeRow { S = 1, E = 12 }, default);
+
+        var known = db.List(Store.Terms, seriesId).ToDictionary(t => (string)t["source"], t => (string)t["target"]);
+        Assert.Equal("莉诺琪丝·法库", known["リノキス・ファンク"]);
+        Assert.Equal("莉诺琪丝", known["リノキス"]);
+        Assert.Equal("黎诺", known["リーノ"]);
+        Assert.Equal("夏珞·怀特", known["シャロ・ホワイト"]);
+        Assert.Equal("夏珞", known["シャロ"]);
+        Assert.Equal("手工倪亚", known["ニア"]);
+        Assert.DoesNotContain("シャロ ・ホワイト", known.Keys);
+        Assert.DoesNotContain("ファンク", known.Keys);
+        Assert.DoesNotContain("ホワイト", known.Keys);
+        Assert.DoesNotContain("エスエラ", known.Keys);
+        Assert.DoesNotContain("ブランケット", known.Keys);
+
+        var conflicts = db.List(Store.Conflict, seriesId);
+        Assert.Empty(conflicts);
+
+        var context = string.Join("\n", handler.Contexts);
+        Assert.Contains("莉诺琪丝·法库", context);
+        Assert.Contains("黎诺", context);
+        Assert.Contains("蕾莉亚萝德·席尔瓦", context);
+        Assert.DoesNotContain("里诺", context);
+
+        // Katakana word boundaries prevent partial matches inside unrelated loanwords.
+        await api.Translate(seriesId, "シニアとファンクラブ", "ja", default);
+        Assert.Null(handler.Options["terms"]);
+
+        await api.Translate(seriesId, "リノキスとリーノ", "ja", default);
+        Assert.Equal(new[] { "莉诺琪丝", "黎诺" }, handler.Options["terms"].Select(t => (string)t["target"]));
+
+        // Once extracted under the current Bangumi signature, later batches flag conflicts instead of overwriting.
+        var nextHandler = new PartHandler(bgmCast, "リーノが再び登場する。", _ =>
+            "{terms:[{language:'ja',source:'リーノ',target:'利诺',category:'角色'}]}");
+        var nextApi = CreateCustom(db, nextHandler);
+        await nextApi.Extract(seriesId, ["リーノが再び登場する。"], default);
+        Assert.Equal("黎诺", (string)db.List(Store.Terms, seriesId).Single(t => (string)t["source"] == "リーノ")["target"]);
+        Assert.Contains(db.List(Store.Conflict, seriesId), t => (string)t["source"] == "リーノ" && (string)t["target"] == "利诺");
+    }
+
+    [Fact]
+    public async Task FiltersNoisyBangumiAliasesAndAmbiguousOrParticleParts()
+    {
+        var db = new Store(Path.GetTempFileName());
+        const string seriesId = "312851";
+        var bgmCast = """
+            {id:624085,crt:[
+                {name:'シュタルク',name_cn:'修塔尔克',info:{alias:['Stark',{key:'zh',value:'休塔尔克'}]}},
+                {name:'水原千鶴',name_cn:'水原千鹤',info:{alias:[{key:'jp',value:'みずはらちづる'}]}},
+                {name:'井ノ上たきな',name_cn:'井之上泷奈',info:{alias:[{key:'jp',value:'井ノ上 たきな'},{key:'zh',value:'井上泷奈'}]}},
+                {name:'後藤ひとり',name_cn:'后藤一里',info:{alias:[{key:'nick',value:'ぼっち、波奇'}]}},
+                {name:'アリス・ブラウン',name_cn:'爱丽丝·布朗'},
+                {name:'ボブ・ブラウン',name_cn:'鲍勃·布劳恩'},
+                {name:'ヴィクトル・フォン・ドゥーム',name_cn:'维克多·冯·杜姆'}
+            ]}
+            """;
+        var episodeText = "アリスとブラウンとフォンとヴィクトルとぼっちが戦う。";
+        var handler = new PartHandler(bgmCast, episodeText, _ => "{terms:[]}");
+        var api = CreateCustom(db, handler);
+
+        var item = new JObject { ["name"] = "第1集", ["overview"] = "" };
+        await api.Localize(seriesId, item, new EpisodeRow { S = 1, E = 1 }, default);
+
+        var known = db.List(Store.Terms, seriesId);
+        Assert.Null(known.Single(t => (string)t["source"] == "シュタルク")["aliases"]);
+        Assert.Null(known.Single(t => (string)t["source"] == "水原千鶴")["aliases"]);
+        Assert.Null(known.Single(t => (string)t["source"] == "井ノ上たきな")["aliases"]);
+        Assert.NotNull(known.Single(t => (string)t["source"] == "後藤ひとり")["aliases"]);
+
+        var map = known.ToDictionary(t => (string)t["source"], t => (string)t["target"]);
+        Assert.Equal("爱丽丝", map["アリス"]);
+        Assert.Equal("维克多", map["ヴィクトル"]);
+        Assert.DoesNotContain("ブラウン", map.Keys);
+        Assert.DoesNotContain("フォン", map.Keys);
+
+        var context = string.Join("\n", handler.Contexts);
+        Assert.DoesNotContain("休塔尔克", context);
+        Assert.DoesNotContain("井上泷奈", context);
+        Assert.Contains("波奇", context);
+    }
+
+    [Fact]
+    public async Task QueuesDerivedNamePartsWhenAutoApplyIsOff()
+    {
+        var db = new Store(Path.GetTempFileName());
+        const string seriesId = "312852";
+        var bgmCast = "{id:624085,crt:[{name:'リノキス・ファンク',name_cn:'莉诺琪丝·法库'}]}";
+        var handler = new PartHandler(bgmCast, "リノキスが戦う。", _ => "{terms:[]}");
+        var api = CreateCustom(db, handler, auto: false);
+
+        var item = new JObject { ["name"] = "第1集", ["overview"] = "" };
+        await api.Localize(seriesId, item, new EpisodeRow { S = 1, E = 1 }, default);
+
+        Assert.Empty(db.List(Store.Terms, seriesId));
+        var pending = db.List(Store.Conflict, seriesId);
+        Assert.Contains(pending, t => (string)t["source"] == "リノキス・ファンク" && (string)t["target"] == "莉诺琪丝·法库");
+        Assert.Contains(pending, t => (string)t["source"] == "リノキス" && (string)t["target"] == "莉诺琪丝");
+    }
 }
