@@ -159,13 +159,16 @@ public sealed class Images : IRemoteImageProvider
 {
     public string Name => "EmbyBangumi";
     public bool Supports(BaseItem item) => item is Series or Season or Episode;
-    public IEnumerable<ImageType> GetSupportedImages(BaseItem item) => item is Series ? new[] { ImageType.Primary, ImageType.Backdrop, ImageType.Logo } : new[] { ImageType.Primary };
+    public IEnumerable<ImageType> GetSupportedImages(BaseItem item) => item is Series
+        ? new[] { ImageType.Primary, ImageType.Backdrop, ImageType.Logo, ImageType.Thumb, ImageType.Banner }
+        : new[] { ImageType.Primary };
     public Task<HttpResponseInfo> GetImageResponse(string url, CancellationToken ct) => Api.Image(url, ct);
     public async Task<IEnumerable<RemoteImageInfo>> GetImages(BaseItem item, LibraryOptions options, CancellationToken ct)
     {
         var series = item switch { Episode ep => ep.Series, Season season => season.Series, _ => item };
         var id = IdOf(series?.ProviderIds);
         if (id == null) return Array.Empty<RemoteImageInfo>();
+        var preferred = item is Episode || options == null ? null : item.GetPreferredImageLanguage(options);
         var path = "tv/" + id;
         if (item is Episode)
         {
@@ -183,21 +186,94 @@ public sealed class Images : IRemoteImageProvider
             else
             {
                 var posters = await Api.SeasonPosters(id, row.Season, ct);
-                if (posters.Count != 0) return posters;
+                if (posters.Count != 0) return OrderAndAdapt(posters, item, Config.IMAGE_LANGUAGES, preferred);
             }
         }
         var data = await Api.Tmdb(path + "/images", ct);
-        var images = TmdbImages(data, item, Config.IMAGE_LANGUAGES, item is Series ? item.GetPreferredImageLanguage(options) : null);
+        var extra = item is Series ? await Api.SeriesArtwork(id, ct) : null;
+        var images = TmdbImages(data, item, Config.IMAGE_LANGUAGES, preferred, extra);
         if (item is Season && path.Contains("/season/") && images.Count == 0)
         {
             var posters = await Api.SeasonPosters(id, item.IndexNumber.Value, ct);
-            if (posters.Count != 0) return posters;
-            return TmdbImages(await Api.Tmdb("tv/" + id + "/images", ct), item, Config.IMAGE_LANGUAGES);
+            if (posters.Count != 0) return OrderAndAdapt(posters, item, Config.IMAGE_LANGUAGES, preferred);
+            return TmdbImages(await Api.Tmdb("tv/" + id + "/images", ct), item, Config.IMAGE_LANGUAGES, preferred);
         }
         return images;
     }
 
-    public static List<RemoteImageInfo> TmdbImages(JObject data, BaseItem item, string languages, string preferredLanguages = null)
+    public static string NormalizeLanguage(string language)
+    {
+        var value = language?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(value) || value is "00" or "und" or "xx") return null;
+        var baseLang = value.Split('-', '_')[0];
+        return baseLang switch
+        {
+            "zho" or "chi" => "zh",
+            "jpn" => "ja",
+            "eng" => "en",
+            _ => baseLang
+        };
+    }
+
+    static int TypeOrder(ImageType type) => type switch
+    {
+        ImageType.Primary => 0,
+        ImageType.Backdrop => 1,
+        ImageType.Logo => 2,
+        ImageType.Thumb => 3,
+        ImageType.Banner => 4,
+        _ => 5
+    };
+
+    public static List<RemoteImageInfo> OrderAndAdapt(IEnumerable<RemoteImageInfo> source, BaseItem item, string languages, string preferredLanguages = null)
+    {
+        var order = (string.IsNullOrWhiteSpace(languages) ? "zh,ja,en" : languages)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(NormalizeLanguage)
+            .Where(x => x != null)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        order.Add(null);
+
+        var seen = new HashSet<(ImageType, string)>();
+        var list = new List<RemoteImageInfo>();
+        foreach (var image in source ?? Array.Empty<RemoteImageInfo>())
+        {
+            if (image == null || string.IsNullOrEmpty(image.Url) || !seen.Add((image.Type, image.Url))) continue;
+            image.Language = NormalizeLanguage(image.Language);
+            list.Add(image);
+        }
+
+        var images = list.OrderBy(x => TypeOrder(x.Type))
+            .ThenBy(x => order.Contains(x.Language) ? order.IndexOf(x.Language) : int.MaxValue)
+            .ThenByDescending(x => item is not Episode && x.Type == ImageType.Primary ? x.Height : null)
+            .ThenByDescending(x => x.CommunityRating)
+            .ThenByDescending(x => x.Width)
+            .ToList();
+
+        if (item is not Episode)
+        {
+            // Emby 4.10 filters auto-downloads to preferred languages, English and untagged images,
+            // and ranks preferred > en > untagged. Promote the top image per type when Emby would skip it.
+            var preferredList = (preferredLanguages ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(NormalizeLanguage)
+                .Where(x => x != null)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var accepted = preferredList.Append("en").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var target = preferredList.FirstOrDefault();
+            foreach (var group in images.GroupBy(x => x.Type))
+            {
+                var first = group.First();
+                if (first.Language != null && !accepted.Contains(first.Language))
+                    first.Language = target;
+            }
+        }
+        return images;
+    }
+
+    public static List<RemoteImageInfo> TmdbImages(JObject data, BaseItem item, string languages, string preferredLanguages = null, IEnumerable<RemoteImageInfo> extra = null)
     {
         var list = new List<RemoteImageInfo>();
         void Add(string key, ImageType type)
@@ -207,6 +283,7 @@ public sealed class Images : IRemoteImageProvider
                 var width = (int?)x["width"];
                 var height = (int?)x["height"];
                 if (key == "posters" && !(height > width)) continue;
+                if (type == ImageType.Thumb && !(width > height)) continue;
                 var url = Picture(x["file_path"]);
                 if (url == null) continue;
                 list.Add(new RemoteImageInfo
@@ -228,23 +305,9 @@ public sealed class Images : IRemoteImageProvider
         {
             Add("backdrops", ImageType.Backdrop);
             Add("logos", ImageType.Logo);
+            Add("backdrops", ImageType.Thumb);
         }
-        var order = (languages ?? "zh,ja,en").Split(',').Select(x => x.Trim()).ToList();
-        order.Add(null);
-        var images = list.OrderBy(x => x.Type != ImageType.Primary)
-            .ThenBy(x => order.Contains(x.Language) ? order.IndexOf(x.Language) : int.MaxValue)
-            .ThenByDescending(x => item is not Episode && x.Type == ImageType.Primary ? x.Height : null)
-            .ThenByDescending(x => x.CommunityRating).ThenByDescending(x => x.Width).ToList();
-
-        if (item is Series)
-        {
-            // Emby 4.10 filters auto-downloads to preferred languages, English and untagged images.
-            var accepted = (preferredLanguages ?? "").Split(',').Select(x => x.Trim().Split('-', '_')[0])
-                .Append("en").ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var posters = images.Where(x => x.Type == ImageType.Primary).ToList();
-            if (posters.Count > 0 && !posters.Any(x => string.IsNullOrEmpty(x.Language) || accepted.Contains(x.Language)))
-                posters[0].Language = null;
-        }
-        return images;
+        if (extra != null) list.AddRange(extra);
+        return OrderAndAdapt(list, item, languages, preferredLanguages);
     }
 }
