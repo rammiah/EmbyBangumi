@@ -143,6 +143,98 @@ public class Tests
         Assert.Equal("説明", (string)item["overview"]);
     }
     [Fact]
+    public async Task ResolvesCloudyBeachThroughAbsoluteOrderAndReusesMapping()
+    {
+        var db = Temp();
+        db.Put(Store.Map, "v4:official:263330", "[]");
+        var calls = new List<string>();
+        var cfg = new Settings { TMDB_API_KEY = "key", TVDB_API_KEY = "key" };
+        var api = new Client(cfg, db, new HttpClient(new Fake(req =>
+        {
+            var path = req.RequestUri.AbsolutePath;
+            calls.Add(path);
+            return Task.FromResult(path switch
+            {
+                "/3/tv/263330" => "{seasons:[{season_number:1}],external_ids:{tvdb_id:453992}}",
+                "/3/tv/263330/season/1" => new JObject
+                {
+                    ["episodes"] = JArray.FromObject(Enumerable.Range(1, 12).Select(i => new
+                    {
+                        season_number = 1,
+                        episode_number = i,
+                        id = i == 12 ? 7555258 : i,
+                        air_date = i == 12 ? "2026-07-13" : $"2026-03-{i + 7:00}",
+                        runtime = i == 12 ? 90 : 24
+                    }))
+                }.ToString(),
+                "/3/tv/263330/season/1/episode/12" => "{name:'L-O---E',external_ids:{tvdb_id:null}}",
+                "/v4/login" => "{data:{token:'test'}}",
+                "/v4/series/453992/episodes/official" => new JObject
+                {
+                    ["data"] = new JObject
+                    {
+                        ["episodes"] = JArray.FromObject(Enumerable.Range(1, 12).Select(i => new
+                        {
+                            seasonNumber = i == 12 ? 0 : 1,
+                            number = i == 12 ? 1 : i,
+                            id = i == 12 ? 11701816 : i,
+                            aired = i == 12 ? "2026-07-10" : $"2026-03-{i + 7:00}",
+                            runtime = i == 12 ? 89 : 24
+                        }))
+                    }
+                }.ToString(),
+                "/v4/series/453992/episodes/absolute" => "{data:{episodes:[{seasonNumber:1,number:12,id:11701816}]}}",
+                _ => throw new InvalidOperationException(path)
+            });
+        })));
+        var rows = await api.Episodes("263330", default);
+        Assert.Equal(12, rows.Count);
+        var row = Naming.Find(rows, 1, 12);
+        Assert.Same(row, Naming.Find(rows, 0, 1));
+        Assert.Equal((1, 12, "7555258", "11701816"), (row.S, row.E, row.Id, row.TvId));
+        Assert.Equal((1, 10001), Mapping.Placement(row, rows));
+        Assert.True(Naming.HasNativeSeason(rows, Naming.Find(rows, 1, 1)));
+        Assert.False(Naming.HasNativeSeason(rows, row));
+        Assert.Equal("L-O---E", (string)(await api.EpisodeDetails("263330", row, default))["name"]);
+        var cached = await api.Episodes("263330", default);
+        Assert.Equal("11701816", Naming.Find(cached, 1, 12).TvId);
+        Assert.Equal(6, calls.Count);
+    }
+
+    [Theory]
+    [InlineData("2026-07-10", 89, null, 1, true)]
+    [InlineData("2026-07-09", 89, null, 1, false)]
+    [InlineData(null, 89, null, 1, false)]
+    [InlineData("2026-07-10", 24, null, 1, false)]
+    [InlineData("2026-07-10", 89, "different", 1, false)]
+    [InlineData("2026-07-10", 89, null, 0, false)]
+    [InlineData("2026-07-10", 89, null, 2, false)]
+    public void RequiresConsistentDatesAndUniqueAbsoluteSlot(string aired, int runtime, string id, int slots, bool expected)
+    {
+        var source = new EpisodeRow { S = 2, E = 3, Absolute = 15, Date = "2026-07-13", Runtime = 90, TvId = id };
+        var special = new EpisodeRow { S = 0, E = 1, Id = "9", Date = aired, Runtime = runtime };
+        var matched = new List<EpisodeRow>();
+        var candidates = Mapping.SpecialCandidates([source], [special], matched);
+        var absolute = Enumerable.Range(0, slots).Select(i => new EpisodeRow { S = 1, E = 15, Id = (9 + i).ToString() }).ToList();
+        Mapping.MatchAbsoluteSpecials(candidates, absolute, matched);
+        Assert.Equal(expected, Naming.Find(matched, 2, 3) == source);
+    }
+
+    [Fact]
+    public void DoesNotCrossRegularAirDatesOrReuseSameDaySpecials()
+    {
+        var regular = new EpisodeRow { S = 1, E = 1, Absolute = 1, Date = "2026-07-11" };
+        var source = new EpisodeRow { S = 1, E = 2, Absolute = 2, Date = "2026-07-13" };
+        var special = new EpisodeRow { S = 0, E = 1, Id = "9", Date = "2026-07-10" };
+        Assert.Empty(Mapping.SpecialCandidates([source, regular], [special], [regular]));
+        special.Date = source.Date;
+        var native = new EpisodeRow { S = 0, E = 3, Date = source.Date };
+        var matched = Mapping.Match([native, source], [special]);
+        Assert.Same(native, Assert.Single(matched));
+        Assert.Empty(Mapping.SpecialCandidates([native, source], [special], matched));
+    }
+
+    [Fact]
     public async Task PagedMapping()
     {
         int calls = 0;

@@ -124,7 +124,7 @@ public class Store
 
 public class EpisodeRow
 {
-    public int? BeforeSeason, BeforeEpisode, AfterSeason;
+    public int? BeforeSeason, BeforeEpisode, AfterSeason, Runtime;
     public int S, E, Season, Number, Absolute;
     public string Id, Date, Title, TvId, Type;
     public static EpisodeRow Read(JToken x, bool tv = false) => new()
@@ -132,6 +132,7 @@ public class EpisodeRow
         BeforeSeason = (int?)x["airsBeforeSeason"],
         BeforeEpisode = (int?)x["airsBeforeEpisode"],
         AfterSeason = (int?)x["airsAfterSeason"],
+        Runtime = (int?)x["runtime"],
         S = (int)x[tv ? "seasonNumber" : "season_number"],
         E = (int)x[tv ? "number" : "episode_number"],
         Id = (string)x["id"],
@@ -218,12 +219,68 @@ public static class Mapping
             {
                 var y = pair.Value;
                 if (b.Count(z => z.S == y.S && z.E == y.E) != 1) continue;
-                var x = pair.Key;
-                x.Season = y.S; x.Number = y.E; x.TvId = y.Id;
-                x.BeforeSeason = y.BeforeSeason; x.BeforeEpisode = y.BeforeEpisode; x.AfterSeason = y.AfterSeason;
-                x.Date = y.Date ?? x.Date; output.Add(x);
+                ApplyOfficial(pair.Key, y);
+                output.Add(pair.Key);
             }
         }
         return output.OrderBy(x => x.Season).ThenBy(x => x.Number).ToList();
+    }
+
+    static void ApplyOfficial(EpisodeRow x, EpisodeRow y)
+    {
+        x.Season = y.S; x.Number = y.E; x.TvId = y.Id;
+        x.BeforeSeason = y.BeforeSeason; x.BeforeEpisode = y.BeforeEpisode; x.AfterSeason = y.AfterSeason;
+        x.Date = y.Date ?? x.Date;
+    }
+
+    public static List<(EpisodeRow source, EpisodeRow special)> SpecialCandidates(
+        List<EpisodeRow> tm, List<EpisodeRow> tv, List<EpisodeRow> matched)
+    {
+        var candidates = new List<(EpisodeRow, EpisodeRow)>();
+        if (matched.Count == tm.Count) return candidates;
+        var used = matched.Select(x => x.TvId).ToHashSet();
+        var byId = tv.ToLookup(y => y.Id);
+        var byNumber = tv.Where(y => y.S == 0).ToLookup(y => y.E);
+        var specials = tv.Where(y => y.S == 0 && y.E > 0 && !string.IsNullOrEmpty(y.Id) && !used.Contains(y.Id)
+            && byNumber[y.E].Count() == 1 && byId[y.Id].Count() == 1).ToList();
+        if (specials.Count == 0) return candidates;
+
+        // A different release date must not move a special across an adjacent regular episode.
+        static int? AirDay(EpisodeRow row) => DateOnly.TryParseExact(row.Date, "yyyy-MM-dd",
+            System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var date)
+            ? date.DayNumber : null;
+        var regular = tm.Where(x => x.S > 0 && x.E > 0).Select(x => (row: x, day: AirDay(x)))
+            .Where(x => x.day.HasValue).OrderBy(x => x.day).ToList();
+        var resolved = matched.ToHashSet();
+        for (int i = 0; i < regular.Count; i++)
+        {
+            var (x, day) = regular[i];
+            if (x.Absolute <= 0 || resolved.Contains(x)) continue;
+            foreach (var y in specials)
+            {
+                if (!string.IsNullOrEmpty(x.TvId) && x.TvId != y.Id) continue;
+                if (AirDay(y) is not int aired || Math.Abs(day.Value - aired) > 3) continue;
+                if (i > 0 && regular[i - 1].day >= aired) continue;
+                if (i + 1 < regular.Count && regular[i + 1].day <= aired) continue;
+                if (x.Runtime > 0 && y.Runtime > 0 && Math.Abs(x.Runtime.Value - y.Runtime.Value) > 5) continue;
+                candidates.Add((x, y));
+            }
+        }
+        return candidates;
+    }
+
+    public static void MatchAbsoluteSpecials(List<(EpisodeRow source, EpisodeRow special)> candidates,
+        List<EpisodeRow> absolute, List<EpisodeRow> matched)
+    {
+        var byNumber = absolute.Where(x => x.S == 1).ToLookup(x => x.E);
+        var byId = absolute.ToLookup(x => x.Id);
+        foreach (var (source, special) in candidates)
+        {
+            var slot = byNumber[source.Absolute];
+            if (slot.Count() != 1 || slot.First().Id != special.Id || byId[special.Id].Count() != 1) continue;
+            ApplyOfficial(source, special);
+            matched.Add(source);
+        }
+        matched.Sort((a, b) => (a.Season, a.Number).CompareTo((b.Season, b.Number)));
     }
 }

@@ -28,8 +28,13 @@ public static class Naming
         return (Regex.Replace(name.Remove(id.Index, id.Length), @"[（(]\d{4}[）)]", "").Trim(), year.Success ? int.Parse(year.Groups[1].Value) : null, id.Success ? id.Groups[1].Value : null);
     }
     public static EpisodeRow Find(List<EpisodeRow> rows, int? s, int? e) => rows.FirstOrDefault(r => r.Season == s && r.Number == e)
+        ?? rows.FirstOrDefault(r => r.Season == 0 && r.S > 0 && r.S == s && r.E == e)
         ?? (s == 1 && e > rows.Where(r => r.Season == 1).Select(r => r.Number).DefaultIfEmpty().Max()
             ? rows.FirstOrDefault(r => r.Absolute == e || (r.Absolute == 0 && r.S == 1 && r.E == e)) : null);
+
+    public static bool HasNativeSeason(List<EpisodeRow> rows, EpisodeRow row) =>
+        (row.S == 0) == (row.Season == 0) && rows.Where(x => (x.Season == 0) == (row.Season == 0))
+            .All(x => (x.S == row.S) == (x.Season == row.Season));
 }
 public abstract class Provider<T, L> : IRemoteMetadataProvider<T, L> where T : BaseItem, IHasLookupInfo<L>, new() where L : ItemLookupInfo, new()
 {
@@ -120,7 +125,7 @@ public sealed class Seasons : Provider<Season, SeasonInfo>
         var dates = rows.Select(x => x.Date).Where(x => DateTimeOffset.TryParse(x, out _)).OrderBy(x => x).ToList();
         if (dates.Count > 0) { item.PremiereDate = DateTimeOffset.Parse(dates.First()); item.EndDate = DateTimeOffset.Parse(dates.Last()); }
         item.ProviderIds["EmbyBangumi"] = id + "-" + info.IndexNumber;
-        if (all.Count(r => r.S == rows[0].S) == rows.Count && rows.All(x => x.S == rows[0].S))
+        if (Naming.HasNativeSeason(all, rows[0]))
         {
             var data = await Api.Tmdb($"tv/{id}/season/{rows[0].S}?language=zh-CN", ct);
             await Api.Localize(id, data, null, ct, rows[0].S);
@@ -182,7 +187,7 @@ public sealed class Images : IRemoteImageProvider
             var rows = await Api.Episodes(id, ct);
             var row = rows.FirstOrDefault(x => x.Season == item.IndexNumber);
             if (row == null) return Array.Empty<RemoteImageInfo>();
-            if (rows.All(x => (x.S == row.S) == (x.Season == row.Season))) path += "/season/" + row.S;
+            if (Naming.HasNativeSeason(rows, row)) path += "/season/" + row.S;
             else
             {
                 var posters = await Api.SeasonPosters(id, row.Season, ct);
@@ -227,6 +232,17 @@ public sealed class Images : IRemoteImageProvider
 
     public static List<RemoteImageInfo> OrderAndAdapt(IEnumerable<RemoteImageInfo> source, BaseItem item, string languages, string preferredLanguages = null)
     {
+        var seen = new HashSet<(ImageType, string)>();
+        var list = new List<RemoteImageInfo>();
+        foreach (var image in source ?? Array.Empty<RemoteImageInfo>())
+        {
+            if (image == null || string.IsNullOrEmpty(image.Url) || !seen.Add((image.Type, image.Url))) continue;
+            image.Language = item is Episode ? null : NormalizeLanguage(image.Language);
+            list.Add(image);
+        }
+
+        if (item is Episode) return list;
+
         var order = (string.IsNullOrWhiteSpace(languages) ? "zh,ja,en" : languages)
             .Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(NormalizeLanguage)
@@ -235,40 +251,28 @@ public sealed class Images : IRemoteImageProvider
             .ToList();
         order.Add(null);
 
-        var seen = new HashSet<(ImageType, string)>();
-        var list = new List<RemoteImageInfo>();
-        foreach (var image in source ?? Array.Empty<RemoteImageInfo>())
-        {
-            if (image == null || string.IsNullOrEmpty(image.Url) || !seen.Add((image.Type, image.Url))) continue;
-            image.Language = NormalizeLanguage(image.Language);
-            list.Add(image);
-        }
-
         var images = list.OrderBy(x => TypeOrder(x.Type))
             .ThenBy(x => order.Contains(x.Language) ? order.IndexOf(x.Language) : int.MaxValue)
-            .ThenByDescending(x => item is not Episode && x.Type == ImageType.Primary ? x.Height : null)
+            .ThenByDescending(x => x.Type == ImageType.Primary ? x.Height : null)
             .ThenByDescending(x => x.CommunityRating)
             .ThenByDescending(x => x.Width)
             .ToList();
 
-        if (item is not Episode)
+        // Emby 4.10 filters auto-downloads to preferred languages, English and untagged images,
+        // and ranks preferred > en > untagged. Promote the top image per type when Emby would skip it.
+        var preferredList = (preferredLanguages ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(NormalizeLanguage)
+            .Where(x => x != null)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var accepted = preferredList.Append("en").ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var target = preferredList.FirstOrDefault();
+        foreach (var group in images.GroupBy(x => x.Type))
         {
-            // Emby 4.10 filters auto-downloads to preferred languages, English and untagged images,
-            // and ranks preferred > en > untagged. Promote the top image per type when Emby would skip it.
-            var preferredList = (preferredLanguages ?? "")
-                .Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(NormalizeLanguage)
-                .Where(x => x != null)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            var accepted = preferredList.Append("en").ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var target = preferredList.FirstOrDefault();
-            foreach (var group in images.GroupBy(x => x.Type))
-            {
-                var first = group.First();
-                if (first.Language != null && !accepted.Contains(first.Language))
-                    first.Language = target;
-            }
+            var first = group.First();
+            if (first.Language != null && !accepted.Contains(first.Language))
+                first.Language = target;
         }
         return images;
     }

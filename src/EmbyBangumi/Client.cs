@@ -69,13 +69,13 @@ public sealed partial class Client
         if (!string.IsNullOrWhiteSpace(cfg.TVDB_PIN)) auth["pin"] = cfg.TVDB_PIN;
         bearer = (string)(await Send(Tv + "login", ct, auth))["data"]?["token"] ?? throw new UnauthorizedAccessException();
     }
-    async Task<List<EpisodeRow>> Official(string id, CancellationToken ct)
+    async Task<List<EpisodeRow>> TvdbEpisodes(string id, string order, CancellationToken ct)
     {
         var rows = new List<EpisodeRow>();
         for (int page = 0; ; page++)
         {
             if (bearer == null) await Login(ct);
-            var url = Tv + "series/" + id + "/episodes/official?page=" + page;
+            var url = Tv + "series/" + id + $"/episodes/{order}?page={page}";
             JObject result;
             try { result = await Send(url, ct, null, bearer); }
             catch (UnauthorizedAccessException) { await Login(ct); result = await Send(url, ct, null, bearer); }
@@ -86,7 +86,7 @@ public sealed partial class Client
     public Task<List<EpisodeRow>> Episodes(string id, CancellationToken ct) => Locked("series" + id, async () =>
     {
         var official = !string.IsNullOrWhiteSpace(cfg.TVDB_API_KEY);
-        var key = official ? $"v4:official:{id}" : $"v3:{id}:False";
+        var key = official ? $"v5:official:{id}" : $"v3:{id}:False";
         var cached = db.Get(Map, key, Math.Max(1, cfg.CACHE_TTL_HOURS));
         if (cached != null) return JsonConvert.DeserializeObject<List<EpisodeRow>>(cached);
         var series = await Tmdb($"tv/{id}?append_to_response=external_ids", ct);
@@ -105,9 +105,22 @@ public sealed partial class Client
         else
         {
             var tvId = (string)series["external_ids"]?["tvdb_id"] ?? throw new InvalidOperationException("缺少 TVDB 关联");
-            var tv = await Official(tvId, ct);
+            var tv = await TvdbEpisodes(tvId, "official", ct);
             await ResolveAmbiguousIds(id, rows, tv, ct);
             result = Mapping.Match(rows, tv);
+            var candidates = Mapping.SpecialCandidates(rows, tv, result);
+            if (candidates.Count > 0)
+            {
+                try
+                {
+                    var absoluteOrder = await TvdbEpisodes(tvId, "absolute", ct);
+                    Mapping.MatchAbsoluteSpecials(candidates, absoluteOrder, result);
+                }
+                catch (Exception e) when (!ct.IsCancellationRequested)
+                {
+                    warn($"TVDB {tvId} Absolute Order 查询失败 {e.GetType().Name}");
+                }
+            }
             if (result.Count != rows.Count) warn($"TMDB {id} matched {result.Count}/{rows.Count}");
         }
         if (result.Count > 0) db.Put(Map, key, JsonConvert.SerializeObject(result));

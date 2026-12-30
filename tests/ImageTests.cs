@@ -141,12 +141,24 @@ public class ImageTests
     }
 
     [Fact]
-    public void LeavesEpisodeStillsLanguageUntouched()
+    public void KeepsEpisodeStillsInTmdbOrderWithoutLanguagePreference()
     {
-        var data = JObject.Parse("{stills:[{file_path:'/still-ja.jpg',width:1280,height:720,iso_639_1:'ja'},{file_path:'/still-en.jpg',width:1280,height:720,iso_639_1:'en'}]}");
+        var data = JObject.Parse("""
+            {
+              stills: [
+                {file_path:'/still-default.jpg',width:1280,height:720,vote_average:5},
+                {file_path:'/still-zh.jpg',width:1280,height:720,iso_639_1:'zh',vote_average:0},
+                {file_path:'/still-ja.jpg',width:1280,height:720,iso_639_1:'ja',vote_average:0},
+                {file_path:'/still-en.jpg',width:1280,height:720,iso_639_1:'en',vote_average:0}
+              ]
+            }
+            """);
         var stills = Images.TmdbImages(data, new Episode(), "zh,ja,en", "zh-CN");
-        Assert.Equal("ja", stills[0].Language);
-        Assert.Equal("en", stills[1].Language);
+        Assert.Equal(
+            new[] { "/still-default.jpg", "/still-zh.jpg", "/still-ja.jpg", "/still-en.jpg" },
+            stills.Select(x => new Uri(x.Url).AbsolutePath.Replace("/t/p/original", "")));
+        Assert.All(stills, x => Assert.Null(x.Language));
+        Assert.EndsWith("/still-default.jpg", SimulateEmbyAutoPick(stills, ImageType.Primary, "zh-CN").Url);
     }
 
     [Fact]
