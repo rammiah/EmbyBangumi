@@ -12,10 +12,16 @@ namespace EmbyBangumi;
 
 public static class Naming
 {
+    // A stale season.nfo can make Emby pass season 1 for an S00 directory.
+    public static int? SeasonNumber(string path, int? index) =>
+        Regex.IsMatch(path ?? "", @"(?i)(?:^|[/\\])(?:s0+|season[ ._-]*0+|specials?|特别篇|第[零0]+季)[/\\]*$") ? 0 : index;
+
     public static (int? season, int? episode) Parse(string path, int? s = null, int? e = null)
     {
-        var m = Regex.Match((path ?? "").Split('/', '\\').Last(), @"(?i)(?<![a-z0-9])S(\d{1,4})E(\d{1,6})(?!\d)");
-        return m.Success ? (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)) : (s, e);
+        path ??= "";
+        var start = path.LastIndexOfAny(['/', '\\']) + 1;
+        var m = Regex.Match(path[start..], @"(?i)(?<![a-z0-9])S(\d{1,4})E(\d{1,6})(?!\d)");
+        return m.Success ? (int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value)) : (SeasonNumber(path[..start], s), e);
     }
     public static (string name, int? year, string id) SeriesFolder(string path, bool file = false)
     {
@@ -119,12 +125,13 @@ public sealed class Seasons : Provider<Season, SeasonInfo>
         var id = IdOf(info.SeriesProviderIds);
         if (id == null) return null;
         var all = await Api.Episodes(id, ct);
-        var rows = all.Where(r => r.Season == info.IndexNumber).ToList();
+        var number = Naming.SeasonNumber(info.Path, info.IndexNumber);
+        var rows = all.Where(r => r.Season == number).ToList();
         if (rows.Count == 0) return null;
-        var item = new Season { Name = info.IndexNumber == 0 ? "特别篇" : $"第 {info.IndexNumber} 季", IndexNumber = info.IndexNumber };
+        var item = new Season { Name = number == 0 ? "特别篇" : $"第 {number} 季", IndexNumber = number };
         var dates = rows.Select(x => x.Date).Where(x => DateTimeOffset.TryParse(x, out _)).OrderBy(x => x).ToList();
         if (dates.Count > 0) { item.PremiereDate = DateTimeOffset.Parse(dates.First()); item.EndDate = DateTimeOffset.Parse(dates.Last()); }
-        item.ProviderIds["EmbyBangumi"] = id + "-" + info.IndexNumber;
+        item.ProviderIds["EmbyBangumi"] = id + "-" + number;
         if (Naming.HasNativeSeason(all, rows[0]))
         {
             var data = await Api.Tmdb($"tv/{id}/season/{rows[0].S}?language=zh-CN", ct);
@@ -175,6 +182,7 @@ public sealed class Images : IRemoteImageProvider
         if (id == null) return Array.Empty<RemoteImageInfo>();
         var preferred = item is Episode || options == null ? null : item.GetPreferredImageLanguage(options);
         var path = "tv/" + id;
+        int? nativeSeason = null;
         if (item is Episode)
         {
             var (s, e) = Naming.Parse(item.Path, item.ParentIndexNumber, item.IndexNumber);
@@ -185,9 +193,14 @@ public sealed class Images : IRemoteImageProvider
         else if (item is Season)
         {
             var rows = await Api.Episodes(id, ct);
-            var row = rows.FirstOrDefault(x => x.Season == item.IndexNumber);
+            var number = Naming.SeasonNumber(item.Path, item.IndexNumber);
+            var row = rows.FirstOrDefault(x => x.Season == number);
             if (row == null) return Array.Empty<RemoteImageInfo>();
-            if (Naming.HasNativeSeason(rows, row)) path += "/season/" + row.S;
+            if (Naming.HasNativeSeason(rows, row))
+            {
+                nativeSeason = row.Season;
+                path += "/season/" + row.S;
+            }
             else
             {
                 var posters = await Api.SeasonPosters(id, row.Season, ct);
@@ -197,9 +210,9 @@ public sealed class Images : IRemoteImageProvider
         var data = await Api.Tmdb(path + "/images", ct);
         var extra = item is Series ? await Api.SeriesArtwork(id, ct) : null;
         var images = TmdbImages(data, item, Config.IMAGE_LANGUAGES, preferred, extra);
-        if (item is Season && path.Contains("/season/") && images.Count == 0)
+        if (nativeSeason.HasValue && images.Count == 0)
         {
-            var posters = await Api.SeasonPosters(id, item.IndexNumber.Value, ct);
+            var posters = await Api.SeasonPosters(id, nativeSeason.Value, ct);
             if (posters.Count != 0) return OrderAndAdapt(posters, item, Config.IMAGE_LANGUAGES, preferred);
             return TmdbImages(await Api.Tmdb("tv/" + id + "/images", ct), item, Config.IMAGE_LANGUAGES, preferred);
         }

@@ -1,4 +1,5 @@
 using EmbyBangumi;
+using MediaBrowser.Controller.Entities.TV;
 using Xunit;
 using Newtonsoft.Json.Linq;
 using System.Net;
@@ -18,6 +19,19 @@ public class Tests
         Assert.Equal(("租借女友", 2020, null), Naming.SeriesFolder(file, true));
         Assert.Equal((0, 2), Naming.Parse("[S00E02] anime - 90.mkv"));
     }
+    [Theory]
+    [InlineData("/动画/突击莉莉 (2020)/S00", 0)]
+    [InlineData(@"C:\动画\突击莉莉 (2020)\Season 00\", 0)]
+    [InlineData("/动画/突击莉莉 (2020)/特别篇/", 0)]
+    [InlineData("/动画/突击莉莉 (2020)/S01", 1)]
+    [InlineData("/动画/突击莉莉 (2020)/Extras00", 1)]
+    public void HonorsSpecialFolderDespiteStaleSeasonMetadata(string folder, int expected)
+    {
+        Assert.Equal(expected, Naming.SeasonNumber(folder, 1));
+        Assert.Equal((expected, 13), Naming.Parse(folder + "/Fruits [13].mkv", 1, 13));
+        Assert.Equal((0, 13), Naming.Parse(folder + "/[S00E13] Fruits [13].mkv", 1, 1));
+    }
+
     [Fact]
     public void MatchesSpecialDespiteReleaseNumberAndDifferentAirDates()
     {
@@ -142,6 +156,115 @@ public class Tests
         Assert.Equal("已有中文", (string)item["name"]);
         Assert.Equal("説明", (string)item["overview"]);
     }
+    [Fact]
+    public void ClearsStaleSeasonOnePlacementWhenEmbyImportsStandaloneSpecial()
+    {
+        var row = Assert.Single(Mapping.Match([new() { S = 0, E = 1 }], []));
+        var placement = Mapping.Placement(row, [row]);
+        var item = new Episode { ParentIndexNumber = 0, IndexNumber = 1, SortParentIndexNumber = 1, SortIndexNumber = 10001 };
+        item.ImportSpecialEpisodeNumbers(new SpecialEpisodeNumbers
+        {
+            SortParentIndexNumber = placement.season,
+            SortIndexNumber = placement.number
+        }, new LegacySpecialEpisodeNumbers());
+        Assert.Null(item.SortParentIndexNumber);
+        Assert.Null(item.SortIndexNumber);
+        Assert.Equal(0, item.ParentIndexNumber);
+        Assert.Equal(1, item.IndexNumber);
+    }
+
+    [Fact]
+    public void KeepsTmdbOnlySpecialsOutOfRegularSeasonsAcrossAirDates()
+    {
+        var rows = Mapping.Match([
+            new() { S = 1, E = 1, Date = "2021-01-01" },
+            new() { S = 2, E = 1, Date = "2021-02-01" },
+            new() { S = 0, E = 1, Date = "2021-01-01" },
+            new() { S = 0, E = 2, Date = "2021-01-20" }
+        ], [
+            new() { S = 1, E = 1, Date = "2021-01-01", Id = "1" },
+            new() { S = 2, E = 1, Date = "2021-02-01", Id = "2" }
+        ]);
+        Assert.Equal(4, rows.Count);
+        Assert.All(rows.Where(x => x.Season == 0), x => Assert.Equal((0, x.Number), Mapping.Placement(x, rows)));
+        Assert.Equal("1", Naming.Find(rows, 1, 1).TvId);
+        Assert.Equal("2", Naming.Find(rows, 2, 1).TvId);
+    }
+
+    [Fact]
+    public void PreservesOfficialSlotsWhenSpecialsAreNotASubset()
+    {
+        var rows = Mapping.Match([
+            new() { S = 0, E = 1, Title = "A" },
+            new() { S = 0, E = 2, Title = "B" },
+            new() { S = 0, E = 3, Title = "C" }
+        ], [
+            new() { S = 0, E = 1, Title = "C", Id = "1" },
+            new() { S = 0, E = 2, Title = "D", Id = "2" }
+        ]);
+        Assert.Equal("C", Assert.Single(rows).Title);
+        Assert.Equal(3, Naming.Find(rows, 0, 1).E);
+    }
+
+    [Fact]
+    public async Task KeepsAdditionalTmdbSpecialsInTheirOwnSeasonAndReusesMapping()
+    {
+        var db = Temp();
+        db.Put(Store.Map, "v5:official:94541", "[{S:0,E:14,Season:0,Number:1}]");
+        var settings = new Settings { TMDB_API_KEY = "key", TVDB_API_KEY = "key" };
+        var calls = 0;
+        var api = new Client(settings, db, new HttpClient(new Fake(req =>
+        {
+            Interlocked.Increment(ref calls);
+            var path = req.RequestUri.AbsolutePath;
+            return Task.FromResult(path switch
+            {
+                "/3/tv/94541" => "{seasons:[{season_number:0},{season_number:1}],external_ids:{tvdb_id:371097}}",
+                "/3/tv/94541/season/0" => new JObject
+                {
+                    ["episodes"] = JArray.FromObject(Enumerable.Range(1, 14).Select(i => new
+                    {
+                        season_number = 0,
+                        episode_number = i,
+                        id = i,
+                        name = i == 14 ? "特番～ラムネ～" : $"Fruits {i}",
+                        air_date = i == 14 ? "2020-11-13" : new DateTime(2021, 7, 20).AddDays(14 * (i - 1)).ToString("yyyy-MM-dd")
+                    }))
+                }.ToString(),
+                "/3/tv/94541/season/1" => "{episodes:[{season_number:1,episode_number:12,id:99,air_date:'2020-12-25'}]}",
+                "/v4/login" => "{data:{token:'test'}}",
+                "/v4/series/371097/episodes/official" => """
+                    {data:{episodes:[
+                        {seasonNumber:0,number:1,id:9165972,name:'特番「～ラムネ～」',aired:'2021-04-06'},
+                        {seasonNumber:1,number:12,id:8075676,aired:'2020-12-25'}
+                    ]}}
+                    """,
+                "/3/tv/94541/season/0/episode/13" => "{name:'橘子',still_path:'/orange.jpg',external_ids:{tvdb_id:null}}",
+                _ when path.StartsWith("/3/tv/94541/season/0/episode/") => "{external_ids:{tvdb_id:null}}",
+                _ => throw new InvalidOperationException(path)
+            });
+        })));
+
+        var rows = await api.Episodes("94541", default);
+        Assert.Equal(15, rows.Count);
+        var initialCalls = calls;
+        var cached = await api.Episodes("94541", default);
+        for (int i = 1; i <= 13; i++)
+        {
+            var row = Naming.Find(cached, 0, i);
+            Assert.Equal((0, i), (row.S, row.E));
+            Assert.Null(row.TvId);
+            Assert.Equal((0, i), Mapping.Placement(row, cached));
+        }
+        Assert.Equal("9165972", Naming.Find(cached, 0, 14).TvId);
+        Assert.Equal("8075676", Naming.Find(cached, 1, 12).TvId);
+        Assert.Null(Naming.Find(cached, 1, 13));
+        Assert.True(Naming.HasNativeSeason(cached, Naming.Find(cached, 0, 1)));
+        var details = await api.EpisodeDetails("94541", Naming.Find(cached, 0, 13), default);
+        Assert.Equal("/orange.jpg", (string)details["still_path"]);
+        Assert.Equal(initialCalls, calls);
+    }
+
     [Fact]
     public async Task ResolvesCloudyBeachThroughAbsoluteOrderAndReusesMapping()
     {

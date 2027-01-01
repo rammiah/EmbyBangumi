@@ -126,6 +126,7 @@ public class EpisodeRow
 {
     public int? BeforeSeason, BeforeEpisode, AfterSeason, Runtime;
     public int S, E, Season, Number, Absolute;
+    public bool StandaloneSpecial;
     public string Id, Date, Title, TvId, Type;
     public static EpisodeRow Read(JToken x, bool tv = false) => new()
     {
@@ -147,6 +148,8 @@ public static class Mapping
     public static (int? season, int? number) Placement(EpisodeRow row, List<EpisodeRow> rows)
     {
         if (row.Season != 0) return default;
+        // Emby retains an existing displayseason when the new placement is null.
+        if (row.StandaloneSpecial) return (0, row.Number);
         if (row.BeforeSeason > 0) return (row.BeforeSeason, row.BeforeEpisode > 0 ? row.BeforeEpisode : 1);
         if (row.AfterSeason > 0) return (row.AfterSeason, 10000 + row.Number);
         if (!DateTime.TryParse(row.Date, out var date)) return default;
@@ -210,6 +213,23 @@ public static class Mapping
                 // Multi-part specials may use quoted segments instead of slash separators.
                 var titles = a.Concat(b).Distinct().ToDictionary(x => x, SpecialTitle);
                 Pair((x, y) => titles[x].Length > 0 && titles[x] == titles[y]);
+
+                // If TMDB is a strict superset, use its whole S00 numbering. Mixing the
+                // two orders could give a TVDB special the slot of a TMDB-only episode.
+                if (a.Length > b.Length && matches.Count == b.Length &&
+                    a.DistinctBy(x => x.E).Count() == a.Length && b.DistinctBy(x => x.E).Count() == b.Length &&
+                    a.All(x => matches.ContainsKey(x) || string.IsNullOrEmpty(x.TvId)))
+                {
+                    foreach (var x in a)
+                    {
+                        if (matches.TryGetValue(x, out var y)) ApplyOfficial(x, y);
+                        else x.StandaloneSpecial = true;
+                        x.Season = 0;
+                        x.Number = x.E;
+                        output.Add(x);
+                    }
+                    continue;
+                }
             }
             if (!special && a.Length == b.Length && matches.Count > 0 && matches.ContainsKey(a[0]) && matches.ContainsKey(a[a.Length - 1]) &&
                 matches.All(p => Array.IndexOf(a, p.Key) == Array.IndexOf(b, p.Value)) &&

@@ -86,7 +86,7 @@ public sealed partial class Client
     public Task<List<EpisodeRow>> Episodes(string id, CancellationToken ct) => Locked("series" + id, async () =>
     {
         var official = !string.IsNullOrWhiteSpace(cfg.TVDB_API_KEY);
-        var key = official ? $"v5:official:{id}" : $"v3:{id}:False";
+        var key = official ? $"v6:official:{id}" : $"v3:{id}:False";
         var cached = db.Get(Map, key, Math.Max(1, cfg.CACHE_TTL_HOURS));
         if (cached != null) return JsonConvert.DeserializeObject<List<EpisodeRow>>(cached);
         var series = await Tmdb($"tv/{id}?append_to_response=external_ids", ct);
