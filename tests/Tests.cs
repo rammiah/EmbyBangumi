@@ -55,7 +55,9 @@ public class Tests
         var special = new EpisodeRow { S = 0, E = 1, Title = "前編／後編", TvId = tvId };
         var tv = new List<EpisodeRow> { new() { S = 0, E = 1, Title = "第13話「前編」「後編」", Id = "1" } };
         if (duplicate) tv.Add(new EpisodeRow { S = 0, E = 2, Title = "第14話「前編」「後編」", Id = "2" });
-        Assert.Empty(Mapping.Match([special], tv));
+        var row = Assert.Single(Mapping.Match([special], tv));
+        Assert.Equal((0, 1), (row.Season, row.Number));
+        Assert.Equal(tvId, row.TvId);
     }
 
     static List<EpisodeRow> Rows() => Enumerable.Range(1, 85).Select(i => new EpisodeRow { S = 1, E = i, Type = i is 25 or 50 or 66 or 85 ? "finale" : i == 38 ? "mid_season" : "standard", Id = i.ToString(), TvId = i.ToString() }).ToList();
@@ -91,11 +93,13 @@ public class Tests
     {
         var s = new EpisodeRow { S = 0, E = 4, Date = "2020-01-02" };
         var all = Mapping.Split(new[] { s, new EpisodeRow { S = 1, E = 1, Type = "finale", Date = "2020-01-01" }, new EpisodeRow { S = 2, E = 1, Date = "2020-01-03" } });
-        Assert.Equal((2, 1), Mapping.Placement(s, all));
+        Assert.Equal((0, 4), Mapping.Placement(s, all));
         s.Date = "2020-01-03";
-        Assert.Equal((null as int?, null as int?), Mapping.Placement(s, all));
+        Assert.Equal((0, 4), Mapping.Placement(s, all));
         s.BeforeSeason = 1; s.BeforeEpisode = 3;
-        Assert.Equal((1, 3), Mapping.Placement(s, all));
+        Assert.Equal((0, 4), Mapping.Placement(s, all));
+        s.BeforeSeason = null; s.AfterSeason = 1;
+        Assert.Equal((0, 4), Mapping.Placement(s, all));
         Assert.Equal(0, s.Season);
     }
     class Fake(Func<HttpRequestMessage, Task<string>> f) : HttpMessageHandler
@@ -192,25 +196,60 @@ public class Tests
     }
 
     [Fact]
-    public void PreservesOfficialSlotsWhenSpecialsAreNotASubset()
+    public void KeepsTmdbSpecialNumberingAndDisablesAutoPlacementWhenSpecialsDiverge()
     {
         var rows = Mapping.Match([
-            new() { S = 0, E = 1, Title = "A" },
-            new() { S = 0, E = 2, Title = "B" },
-            new() { S = 0, E = 3, Title = "C" }
+            new() { S = 1, E = 1, Date = "2013-04-07", Id = "101" },
+            new() { S = 0, E = 1, Title = "A", Date = "2013-07-17", Id = "201" },
+            new() { S = 0, E = 2, Title = "B", Date = "2013-08-21", Id = "202" },
+            new() { S = 0, E = 3, Title = "C", Date = "2014-04-09", Id = "203" },
+            new() { S = 0, E = 4, Title = "E", Date = "2021-12-15", Id = "204" }
         ], [
-            new() { S = 0, E = 1, Title = "C", Id = "1" },
-            new() { S = 0, E = 2, Title = "D", Id = "2" }
+            new() { S = 1, E = 1, Date = "2013-04-07", Id = "10" },
+            new() { S = 0, E = 1, Title = "C", Date = "2014-04-09", Id = "1", BeforeSeason = 1, BeforeEpisode = 3 },
+            new() { S = 0, E = 2, Title = "D", Date = "2014-11-22", Id = "2" }
         ]);
-        Assert.Equal("C", Assert.Single(rows).Title);
-        Assert.Equal(3, Naming.Find(rows, 0, 1).E);
+        Assert.Equal(5, rows.Count);
+        Assert.Equal("A", Naming.Find(rows, 0, 1).Title);
+        Assert.Null(Naming.Find(rows, 0, 1).TvId);
+        Assert.Equal("B", Naming.Find(rows, 0, 2).Title);
+        Assert.Equal("C", Naming.Find(rows, 0, 3).Title);
+        Assert.Equal("1", Naming.Find(rows, 0, 3).TvId);
+        Assert.Equal("E", Naming.Find(rows, 0, 4).Title);
+        Assert.Null(Naming.Find(rows, 0, 4).TvId);
+
+        var matchedSpecial = Naming.Find(rows, 0, 3);
+        var placement = Mapping.Placement(matchedSpecial, rows);
+        Assert.Equal((0, 3), placement);
+        var item = new Episode { ParentIndexNumber = 0, IndexNumber = 3, SortParentIndexNumber = 1, SortIndexNumber = 3 };
+        item.ImportSpecialEpisodeNumbers(new SpecialEpisodeNumbers
+        {
+            SortParentIndexNumber = placement.season,
+            SortIndexNumber = placement.number
+        }, new LegacySpecialEpisodeNumbers());
+        Assert.Null(item.SortParentIndexNumber);
+        Assert.Null(item.SortIndexNumber);
+    }
+
+    [Fact]
+    public void KeepsTmdbSpecialSlotWhenAbsoluteSpecialCollides()
+    {
+        var tmdbSpecial = new EpisodeRow { S = 0, E = 1, Date = "2026-01-01", Id = "10" };
+        var regular = new EpisodeRow { S = 1, E = 12, Absolute = 12, Date = "2026-07-13", Runtime = 90, Id = "12" };
+        var tvSpecial = new EpisodeRow { S = 0, E = 1, Date = "2026-07-10", Runtime = 89, Id = "99" };
+        var matched = Mapping.Match([tmdbSpecial, regular], [tvSpecial]);
+        var candidates = Mapping.SpecialCandidates([tmdbSpecial, regular], [tvSpecial], matched);
+        Mapping.MatchAbsoluteSpecials(candidates, [new() { S = 1, E = 12, Id = "99" }], matched);
+        Assert.Same(tmdbSpecial, Naming.Find(matched, 0, 1));
+        Assert.Same(regular, Naming.Find(matched, 1, 12));
+        Assert.Equal("99", regular.TvId);
     }
 
     [Fact]
     public async Task KeepsAdditionalTmdbSpecialsInTheirOwnSeasonAndReusesMapping()
     {
         var db = Temp();
-        db.Put(Store.Map, "v5:official:94541", "[{S:0,E:14,Season:0,Number:1}]");
+        db.Put(Store.Map, "v6:official:94541", "[{S:0,E:14,Season:0,Number:1}]");
         var settings = new Settings { TMDB_API_KEY = "key", TVDB_API_KEY = "key" };
         var calls = 0;
         var api = new Client(settings, db, new HttpClient(new Fake(req =>
@@ -315,7 +354,7 @@ public class Tests
         var row = Naming.Find(rows, 1, 12);
         Assert.Same(row, Naming.Find(rows, 0, 1));
         Assert.Equal((1, 12, "7555258", "11701816"), (row.S, row.E, row.Id, row.TvId));
-        Assert.Equal((1, 10001), Mapping.Placement(row, rows));
+        Assert.Equal((0, 1), Mapping.Placement(row, rows));
         Assert.True(Naming.HasNativeSeason(rows, Naming.Find(rows, 1, 1)));
         Assert.False(Naming.HasNativeSeason(rows, row));
         Assert.Equal("L-O---E", (string)(await api.EpisodeDetails("263330", row, default))["name"]);

@@ -126,7 +126,6 @@ public class EpisodeRow
 {
     public int? BeforeSeason, BeforeEpisode, AfterSeason, Runtime;
     public int S, E, Season, Number, Absolute;
-    public bool StandaloneSpecial;
     public string Id, Date, Title, TvId, Type;
     public static EpisodeRow Read(JToken x, bool tv = false) => new()
     {
@@ -149,15 +148,7 @@ public static class Mapping
     {
         if (row.Season != 0) return default;
         // Emby retains an existing displayseason when the new placement is null.
-        if (row.StandaloneSpecial) return (0, row.Number);
-        if (row.BeforeSeason > 0) return (row.BeforeSeason, row.BeforeEpisode > 0 ? row.BeforeEpisode : 1);
-        if (row.AfterSeason > 0) return (row.AfterSeason, 10000 + row.Number);
-        if (!DateTime.TryParse(row.Date, out var date)) return default;
-        var regular = rows.Where(x => x.Season > 0 && DateTime.TryParse(x.Date, out _)).OrderBy(x => x.Date).ToList();
-        if (regular.Any(x => DateTime.Parse(x.Date) == date)) return default;
-        var next = regular.FirstOrDefault(x => DateTime.Parse(x.Date) > date);
-        if (next != null) return (next.Season, next.Number);
-        return regular.Count == 0 ? default : (regular.Last().Season, 10000 + row.Number);
+        return (0, row.Number);
     }
     public static List<EpisodeRow> Split(IEnumerable<EpisodeRow> source)
     {
@@ -214,16 +205,20 @@ public static class Mapping
                 var titles = a.Concat(b).Distinct().ToDictionary(x => x, SpecialTitle);
                 Pair((x, y) => titles[x].Length > 0 && titles[x] == titles[y]);
 
-                // If TMDB is a strict superset, use its whole S00 numbering. Mixing the
-                // two orders could give a TVDB special the slot of a TMDB-only episode.
-                if (a.Length > b.Length && matches.Count == b.Length &&
-                    a.DistinctBy(x => x.E).Count() == a.Length && b.DistinctBy(x => x.E).Count() == b.Length &&
-                    a.All(x => matches.ContainsKey(x) || string.IsNullOrEmpty(x.TvId)))
+                // Specials always keep TMDB S00 numbering when TMDB episode numbers are unique;
+                // matched TVDB entries only enrich external IDs and fallback air dates.
+                if (a.Length > 0 && a.DistinctBy(x => x.E).Count() == a.Length)
                 {
                     foreach (var x in a)
                     {
-                        if (matches.TryGetValue(x, out var y)) ApplyOfficial(x, y);
-                        else x.StandaloneSpecial = true;
+                        if (matches.TryGetValue(x, out var y) && b.Count(z => z.S == y.S && z.E == y.E) == 1)
+                        {
+                            x.TvId = y.Id;
+                            x.BeforeSeason = y.BeforeSeason;
+                            x.BeforeEpisode = y.BeforeEpisode;
+                            x.AfterSeason = y.AfterSeason;
+                            if (string.IsNullOrEmpty(x.Date)) x.Date = y.Date;
+                        }
                         x.Season = 0;
                         x.Number = x.E;
                         output.Add(x);
@@ -299,6 +294,11 @@ public static class Mapping
             var slot = byNumber[source.Absolute];
             if (slot.Count() != 1 || slot.First().Id != special.Id || byId[special.Id].Count() != 1) continue;
             ApplyOfficial(source, special);
+            if (matched.Any(x => x.Season == 0 && x.Number == source.Number))
+            {
+                source.Season = source.S;
+                source.Number = source.E;
+            }
             matched.Add(source);
         }
         matched.Sort((a, b) => (a.Season, a.Number).CompareTo((b.Season, b.Number)));

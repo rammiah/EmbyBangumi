@@ -23,8 +23,10 @@ public class LookupTests
                     {
                         ["episodes"] = JArray.FromObject(Enumerable.Range(0, 8).Select(i => new
                         {
-                            id = 100 + i, seasonNumber = i == 0 ? 1 : 0,
-                            number = Math.Max(i, 1), aired = i <= 1 ? "2024-01-01" : "2024-01-02"
+                            id = 100 + i,
+                            seasonNumber = i == 0 ? 1 : 0,
+                            number = Math.Max(i, 1),
+                            aired = i <= 1 ? "2024-01-01" : "2024-01-02"
                         }))
                     }
                 }.ToString();
@@ -35,7 +37,10 @@ public class LookupTests
                 {
                     ["episodes"] = JArray.FromObject(Enumerable.Range(1, 7).Select(i => new
                     {
-                        id = i, episode_number = i, season_number = 0, air_date = i == 1 ? "2024-01-01" : "2024-01-02"
+                        id = i,
+                        episode_number = i,
+                        season_number = 0,
+                        air_date = i == 1 ? "2024-01-01" : "2024-01-02"
                     }))
                 }.ToString();
             else

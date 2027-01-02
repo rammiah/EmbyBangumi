@@ -45,7 +45,7 @@ public class AdminService : IService
                 case "preview":
                     if (id == "0") throw new ArgumentException();
                     var rows = await Api.Episodes(id, ct);
-                    reply.Value = string.Join("\n", rows.Select(x => $"S{x.Season:00}E{x.Number:00} → TMDB S{x.S:00}E{x.E:00}  {x.Date} {x.Title}  {(x.Season == 0 ? Mapping.Placement(x, rows).ToString() : "")}")); break;
+                    reply.Value = string.Join("\n", rows.Select(x => $"S{x.Season:00}E{x.Number:00} → TMDB S{x.S:00}E{x.E:00}  {x.Date} {x.Title}")); break;
                 case "list":
                 case "save":
                     await Api.Locked("terms" + id, () =>

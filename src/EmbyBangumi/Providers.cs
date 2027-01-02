@@ -162,7 +162,7 @@ public sealed class Episodes : Provider<Episode, EpisodeInfo>
         if (external != null && r.TvId != null && external != r.TvId) { Log($"TMDB {id} S{s}E{e} TVDB ID 冲突"); return null; }
         await Api.Localize(id, data, r, ct);
         var item = Read(data); item.ParentIndexNumber = s; item.IndexNumber = e;
-        (item.SortParentIndexNumber, item.SortIndexNumber) = Mapping.Placement(r, rowsForItem);
+        (item.SortParentIndexNumber, item.SortIndexNumber) = s == 0 ? Mapping.Placement(r, rowsForItem) : default;
         if ((external ?? r.TvId) != null) item.ProviderIds["Tvdb"] = external ?? r.TvId;
         return item;
     }
